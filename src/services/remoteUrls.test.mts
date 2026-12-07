@@ -45,3 +45,25 @@ test('a capped Subsonic stream still allows server transcoding', () => {
   assert.equal(searchParams.has('format'), false);
   assert.equal(searchParams.get('maxBitRate'), '192');
 });
+
+test('Jellyfin Original uses the authenticated static audio endpoint', t => {
+  const config = {
+    ...source, id: 8, type: 'jellyfin' as const, baseUrl: 'https://music.invalid/jellyfin/',
+  };
+  setResolvedRemoteConfig(config);
+  t.after(() => clearResolvedRemoteConfig(config.id));
+  const trackId = 'disc 1/A&B';
+  const track = {
+    id: '12', path: `jellyfin://8/track/${encodeURIComponent(trackId)}`,
+    sourceType: config.type, sourceId: config.id, sourceTrackId: trackId,
+    title: 'Fixture', artist: 'Artist', album: 'Album', duration: 20, format: 'FLAC',
+  };
+  assert.equal(streamUrlForTrack(track), null);
+  setResolvedRemoteConfig({ ...config, accessToken: 'fixture-token' });
+  const url = streamUrlForTrack(track);
+  assert.ok(url);
+  const { pathname, searchParams } = new URL(url);
+  assert.equal(pathname, '/jellyfin/Audio/disc%201%2FA%26B/stream');
+  assert.equal(searchParams.get('static'), 'true');
+  assert.equal(searchParams.get('api_key'), 'fixture-token');
+});

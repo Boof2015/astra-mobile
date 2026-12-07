@@ -571,7 +571,8 @@ export function buildJellyfinStreamUrl(
   sourceTrackId: string,
   accessToken: string
 ): string {
-  return buildJellyfinUrl(config, `/Items/${encodeURIComponent(sourceTrackId)}/Download`, {
+  return buildJellyfinUrl(config, `/Audio/${encodeURIComponent(sourceTrackId)}/stream`, {
+    static: true,
     api_key: accessToken,
   }).toString();
 }
