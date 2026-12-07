@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test, { type TestContext } from 'node:test';
-import type { RemoteSourceRow } from '../types/remote.ts';
+import type { RemoteCatalogTrack, RemoteSourceRow } from '../types/remote.ts';
 
 // Run the shipped sync entry point and both HTTP clients. Room has a separate
 // instrumentation fixture covering the same bridge calls on an actual database.
@@ -230,6 +230,29 @@ test('Subsonic stages a shared song once across albums', async t => {
   const f = fixture(t, { getArtist: { artist: { album: [{ id: 'a' }, { id: 'b' }] } } });
   assert.equal((await f.sync()).tracksScanned, 1);
   assert.deepEqual(f.catalog, [songPath]);
+});
+
+test('Subsonic sync stages audio properties and each supplied ReplayGain value', async t => {
+  const songs = [
+    { id: 'open', samplingRate: 96000, sampleRate: 44100, channelCount: 6, replayGain: { trackGain: -5.4, albumGain: 0 } },
+    { id: 'legacy', sampleRate: '44100', channelCount: '2' },
+    { id: 'partial', samplingRate: 0, sampleRate: 48000, channelCount: 1, replayGain: { albumGain: 1.25 } },
+    { id: 'malformed', samplingRate: ' ', channelCount: -1, replayGain: { trackGain: '3', albumGain: false } },
+    { id: 'absent' },
+  ];
+  const f = fixture(t, { getAlbum: { album: { song: songs } } });
+  const append = t.mock.method(AstraLibraryData, 'appendRemoteTracks');
+  await f.sync();
+  const rows = append.mock.calls[0].arguments[1] as RemoteCatalogTrack[];
+  assert.deepEqual(rows.map(row => [
+    row.source_track_id, row.sample_rate, row.channels, row.replaygain_track_gain_db, row.replaygain_album_gain_db,
+  ]), [
+    ['open', 96000, 6, -5.4, 0],
+    ['legacy', 44100, 2, null, null],
+    ['partial', 48000, 1, null, 1.25],
+    ['malformed', null, null, null, null],
+    ['absent', null, null, null, null],
+  ]);
 });
 
 test('complete empty catalogs can replace an earlier catalog', async t => {

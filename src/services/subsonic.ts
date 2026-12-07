@@ -81,9 +81,11 @@ interface SubsonicSong {
   suffix?: unknown;
   contentType?: unknown;
   bitRate?: unknown;
+  samplingRate?: unknown;
   sampleRate?: unknown;
   bitDepth?: unknown;
   channelCount?: unknown;
+  replayGain?: { trackGain?: unknown; albumGain?: unknown } | null;
   path?: unknown;
 }
 
@@ -112,6 +114,15 @@ function toFiniteInteger(value: unknown): number | null {
   if (parsed == null) return null;
   const integer = Math.trunc(parsed);
   return Number.isFinite(integer) ? integer : null;
+}
+
+function toPositiveInteger(value: unknown): number | null {
+  const number = toFiniteNumber(value);
+  return number !== null && Number.isInteger(number) && number > 0 ? number : null;
+}
+
+function replayGainDb(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 function normalizeSubsonicFormat(song: SubsonicSong): string {
@@ -367,9 +378,9 @@ function mapSongToCatalogTrack(
   const albumArtist = toTrimmedText(song.albumArtist);
   const duration = toFiniteNumber(song.duration);
   const bitrate = toFiniteInteger(song.bitRate);
-  const sampleRate = toFiniteInteger(song.sampleRate);
+  const sampleRate = toPositiveInteger(song.samplingRate) ?? toPositiveInteger(song.sampleRate);
   const bitDepth = toFiniteInteger(song.bitDepth);
-  const channels = toFiniteInteger(song.channelCount);
+  const channels = toPositiveInteger(song.channelCount);
   const trackNumber = toFiniteInteger(song.track);
   const discNumber = toFiniteInteger(song.discNumber);
   const year = toFiniteInteger(song.year);
@@ -403,8 +414,8 @@ function mapSongToCatalogTrack(
     codec: contentType,
     codec_profile: null,
     is_atmos_joc: null,
-    replaygain_track_gain_db: null,
-    replaygain_album_gain_db: null,
+    replaygain_track_gain_db: replayGainDb(song.replayGain?.trackGain),
+    replaygain_album_gain_db: replayGainDb(song.replayGain?.albumGain),
     bpm: null,
     musical_key: null,
   };
