@@ -861,11 +861,15 @@ interface UserDao {
   suspend fun replaceRemoteUserState(
     sourceId: Long,
     favoritePrefix: String,
-    favorites: List<FavoriteEntity>,
-    playlists: List<RemotePlaylistSyncPlan>,
+    favorites: List<FavoriteEntity>?,
+    playlists: List<RemotePlaylistSyncPlan>?,
   ) {
-    deleteFavoritesByPrefix(favoritePrefix)
-    if (favorites.isNotEmpty()) putFavorites(favorites)
+    // Only a complete snapshot, including an empty one, can replace an import.
+    if (favorites != null) {
+      deleteFavoritesByPrefix(favoritePrefix)
+      if (favorites.isNotEmpty()) putFavorites(favorites)
+    }
+    if (playlists == null) return
 
     val existing = getRemotePlaylists(sourceId).associateBy { it.remotePlaylistId }
     val incomingIds = playlists.mapNotNullTo(hashSetOf()) { it.playlist.remotePlaylistId }

@@ -302,8 +302,8 @@ export const useRemoteSourcesStore = create<RemoteSourcesStore>((set, get) => ({
       if (source.type === 'jellyfin') {
         authContext = await ensureJellyfinAuth(source, config);
       }
-      await syncRemoteSource(source, config, { onProgress, authContext });
-      await AstraLibraryData.setRemoteSourceStatus(id, 'ok', null);
+      const result = await syncRemoteSource(source, config, { onProgress, authContext });
+      await AstraLibraryData.setRemoteSourceStatus(id, 'ok', result.userStateWarning);
       await useLibraryStore.getState().refresh();
     } catch (error) {
       await AstraLibraryData.setRemoteSourceStatus(id, 'error', errorMessage(error));

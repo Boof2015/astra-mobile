@@ -1697,14 +1697,15 @@ class AstraLibraryRepository private constructor(
   suspend fun replaceRemoteUserState(
     sourceId: Long,
     sourceType: String,
-    favoritePaths: List<String>,
-    playlists: List<Map<String, Any?>>,
+    favoritePaths: List<String>?,
+    playlists: List<Map<String, Any?>>?,
   ) {
     initialize()
-    require(favoritePaths.size <= 100_000) { "Remote favorite batch is too large" }
-    require(playlists.size <= 10_000) { "Remote playlist batch is too large" }
+    if (favoritePaths == null && playlists == null) return
+    require(favoritePaths == null || favoritePaths.size <= 100_000) { "Remote favorite batch is too large" }
+    require(playlists == null || playlists.size <= 10_000) { "Remote playlist batch is too large" }
     val now = System.currentTimeMillis()
-    val plans = playlists.mapNotNull { row ->
+    val plans = playlists?.mapNotNull { row ->
       val remoteId = row["source_playlist_id"] as? String ?: return@mapNotNull null
       val name = (row["name"] as? String)?.trim()?.takeIf(String::isNotEmpty)
         ?: "Remote playlist"
@@ -1741,7 +1742,7 @@ class AstraLibraryRepository private constructor(
     requireUser().userDao().replaceRemoteUserState(
       sourceId = sourceId,
       favoritePrefix = "$sourceType://$sourceId/track/",
-      favorites = favoritePaths.distinct().map { FavoriteEntity(it, now) },
+      favorites = favoritePaths?.distinct()?.map { FavoriteEntity(it, now) },
       playlists = plans,
     )
     reconcileUserFacts()

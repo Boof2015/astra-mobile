@@ -15,6 +15,7 @@ export function statusLine(source: RemoteSourceRow, progress: RemoteSyncProgress
   if (source.last_status === 'error') {
     return { text: source.last_error ?? 'Sync failed', tone: 'error' };
   }
+  if (source.last_status === 'ok' && source.last_error) return { text: source.last_error, tone: 'normal' };
   if (source.last_sync_at) {
     return { text: `Last synced ${new Date(source.last_sync_at).toLocaleString()}`, tone: 'normal' };
   }
@@ -40,6 +41,9 @@ export function onboardingServerStatus(
   }
   if (source.last_status === 'error') {
     return { text: source.last_error ?? `${kind} · Sync failed`, tone: 'error', state: 'error' };
+  }
+  if (source.last_status === 'ok' && source.last_error) {
+    return { text: `${kind} · ${source.last_error}`, tone: 'normal', state: 'connected' };
   }
   if (source.last_sync_at) return { text: `${kind} · Connected`, tone: 'normal', state: 'connected' };
   return { text: `${kind} · Waiting to sync`, tone: 'normal', state: 'waiting' };

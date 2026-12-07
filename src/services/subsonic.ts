@@ -58,6 +58,7 @@ interface SubsonicAlbumRef {
 interface SubsonicPlaylistRef {
   id: string;
   name: string;
+  songCount: unknown;
 }
 
 interface SubsonicAlbumSongs {
@@ -291,7 +292,15 @@ async function runWithConcurrency<T, R>(
     }
   };
 
-  await Promise.all(Array.from({ length: maxWorkers }, () => runWorker()));
+  // Stop handing out work after a failed read and drain requests already in
+  // flight before the caller clears its sync progress or retries.
+  const workers = Array.from({ length: maxWorkers }, () => runWorker().catch(error => {
+    nextIndex = values.length;
+    throw error;
+  }));
+  const settled = await Promise.allSettled(workers);
+  const failure = settled.find(result => result.status === 'rejected');
+  if (failure?.status === 'rejected') throw failure.reason;
   return results;
 }
 
@@ -547,44 +556,57 @@ export function buildSubsonicCoverArtUrl(
 
 // --- Favorites (starred) + playlists -----------------------------------------
 
-function toStarredTrackIds(starredResponse: Record<string, unknown>): string[] {
-  const starredContainer = starredResponse.starred as Record<string, unknown> | undefined;
-  if (!starredContainer || typeof starredContainer !== 'object') return [];
-
-  const ids = new Set<string>();
-  for (const song of asArray<SubsonicSong>(starredContainer.song)) {
-    const id = toTrimmedText(song.id);
-    if (id) ids.add(id);
+function snapshotObject(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Server returned an incomplete personal data response.');
   }
-  return Array.from(ids);
+  return value as Record<string, unknown>;
+}
+
+function snapshotRows(value: unknown): Record<string, unknown>[] {
+  if (value === undefined) return [];
+  return (Array.isArray(value) ? value : [value]).map(snapshotObject);
+}
+
+function snapshotId(row: Record<string, unknown>): string {
+  const id = toTrimmedText(row.id);
+  if (!id) throw new Error('Server returned a personal data entry without an ID.');
+  return id;
+}
+
+function toStarredTrackIds(starredResponse: Record<string, unknown>): string[] {
+  const starred = snapshotObject(starredResponse.starred);
+  return [...new Set(snapshotRows(starred.song).map(snapshotId))];
 }
 
 function toPlaylistRefs(playlistsResponse: Record<string, unknown>): SubsonicPlaylistRef[] {
-  const playlistsContainer = playlistsResponse.playlists as Record<string, unknown> | undefined;
-  if (!playlistsContainer || typeof playlistsContainer !== 'object') return [];
-
-  return asArray<Record<string, unknown>>(playlistsContainer.playlist)
-    .map((playlist) => {
-      const id = toTrimmedText(playlist.id);
-      if (!id) return null;
-      return { id, name: toTrimmedText(playlist.name) ?? `Playlist ${id}` };
-    })
-    .filter((playlist): playlist is SubsonicPlaylistRef => playlist !== null);
+  const container = snapshotObject(playlistsResponse.playlists);
+  const seen = new Set<string>();
+  return snapshotRows(container.playlist).map(playlist => {
+    const id = snapshotId(playlist);
+    if (seen.has(id)) throw new Error('Server returned a duplicate playlist ID.');
+    seen.add(id);
+    return { id, name: toTrimmedText(playlist.name) ?? `Playlist ${id}`, songCount: playlist.songCount };
+  });
 }
 
 function toPlaylistTracks(
   sourceId: number,
+  ref: SubsonicPlaylistRef,
   playlistResponse: Record<string, unknown>
 ): RemotePlaylistTrack[] {
-  const playlistContainer = playlistResponse.playlist as Record<string, unknown> | undefined;
-  if (!playlistContainer || typeof playlistContainer !== 'object') return [];
-
-  const entries = asArray<SubsonicSong>(playlistContainer.entry ?? playlistContainer.song);
+  const playlist = snapshotObject(playlistResponse.playlist);
+  if (snapshotId(playlist) !== ref.id) throw new Error('Server returned a different playlist.');
+  const entries = snapshotRows(playlist.entry === undefined ? playlist.song : playlist.entry);
+  const expected = playlist.songCount ?? ref.songCount;
+  // Compare the number of server occurrences before applying the existing local deduplication.
+  const count = typeof expected === 'string' && /^\d+$/.test(expected) ? Number(expected) : expected;
+  if (count !== entries.length) throw new Error('Server returned an incomplete playlist.');
   const tracks: RemotePlaylistTrack[] = [];
   const seen = new Set<string>();
   for (const entry of entries) {
-    const sourceTrackId = toTrimmedText(entry.id);
-    if (!sourceTrackId || seen.has(sourceTrackId)) continue;
+    const sourceTrackId = snapshotId(entry);
+    if (seen.has(sourceTrackId)) continue;
     seen.add(sourceTrackId);
     tracks.push({
       path: buildSubsonicTrackPath(sourceId, sourceTrackId),
@@ -637,7 +659,7 @@ export async function syncSubsonicPlaylists(
       return {
         source_playlist_id: playlistRef.id,
         name: playlistRef.name,
-        tracks: toPlaylistTracks(sourceId, playlistResponse),
+        tracks: toPlaylistTracks(sourceId, playlistRef, playlistResponse),
       };
     }
   );

@@ -275,14 +275,15 @@ class AstraLibraryDataModule : Module() {
     AsyncFunction("replaceRemoteUserState") Coroutine {
         sourceId: Double,
         sourceType: String,
-        favoritePaths: List<String>,
-        playlists: List<Map<String, Any?>>,
+        favoritePaths: List<String>?,
+        playlists: List<ReadableMap>?,
       ->
       repositoryCall { replaceRemoteUserState(
         sourceId.toLong(),
         sourceType,
         favoritePaths,
-        playlists,
+        // Track metadata inside each playlist can contain nulls at any depth.
+        playlists?.map { it.toHashMap() },
       ) }
     }
 

@@ -1,5 +1,6 @@
 import { requireNativeModule, type NativeModule } from 'expo-modules-core';
 import type { RecentTrackSummary } from '../../src/types/library';
+import type { RemoteCatalogTrack, RemotePlaylist } from '../../src/types/remote';
 
 /** A single audio file found through SAF or the TV MediaStore adapter. */
 export interface ScannedFile {
@@ -516,11 +517,11 @@ declare class AstraLibraryDataModuleType extends NativeModule<AstraLibraryDataEv
   replaceRemoteUserState(
     sourceId: number,
     sourceType: 'subsonic' | 'jellyfin',
-    favoritePaths: string[],
-    playlists: Record<string, unknown>[]
+    favoritePaths: string[] | null,
+    playlists: RemotePlaylist[] | null
   ): Promise<void>;
   beginRemoteSync(sourceId: number, sourceType: 'subsonic' | 'jellyfin'): Promise<string>;
-  appendRemoteTracks(syncId: string, rows: Record<string, unknown>[]): Promise<number>;
+  appendRemoteTracks(syncId: string, rows: RemoteCatalogTrack[]): Promise<number>;
   commitRemoteSync(
     syncId: string
   ): Promise<{ tracksScanned: number; removed: number; catalogRevision: string }>;
