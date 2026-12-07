@@ -1,5 +1,6 @@
 package com.doublesymmetry.kotlinaudio.players
 
+import android.content.Context
 import android.net.Uri
 import com.google.android.exoplayer2.C
 import com.google.android.exoplayer2.MediaItem
@@ -75,16 +76,19 @@ internal object JellyfinMediaSource {
 
     // ExoPlayer may reopen for duration discovery and seeks. Each data source owns its
     // request context while all sources share the HTTP connection pool.
-    fun create(item: MediaItem, identity: Uri, userAgent: String, extractors: ExtractorsFactory): ProgressiveMediaSource {
+    fun create(context: Context, item: MediaItem, identity: Uri, userAgent: String, extractors: ExtractorsFactory): ProgressiveMediaSource {
         val factory = DataSource.Factory {
-            lateinit var credentials: JellyfinPlaybackBridge.Request
+            lateinit var target: JellyfinPlaybackBridge.Target
             val calls = Call.Factory { request ->
+                val credentials = target.credentials ?: JellyfinPlaybackBridge.resolve(identity, null)
                 openCall(request, credentials) { rejected -> JellyfinPlaybackBridge.resolve(identity, rejected) }
             }
             val upstream = OkHttpDataSource.Factory(calls).setUserAgent(userAgent).createDataSource()
-            ResolvingDataSource(upstream) { spec ->
-                credentials = JellyfinPlaybackBridge.resolve(identity, null)
-                spec.withUri(Uri.parse(credentials.url)).withAdditionalHeaders(mapOf("Accept-Encoding" to "identity"))
+            val source = if (item.localConfiguration?.customCacheKey != null) RetainedOriginalDataSource(context, upstream) else upstream
+            ResolvingDataSource(source) { spec ->
+                // Even a disk hit must still belong to the queued account generation.
+                target = JellyfinPlaybackBridge.prepare(identity)
+                spec.withUri(Uri.parse(target.url)).withAdditionalHeaders(mapOf("Accept-Encoding" to "identity"))
             }
         }
         return ProgressiveMediaSource.Factory(factory, extractors)

@@ -20,6 +20,8 @@ internal class RetainedOriginalDataSource(
     private val store: () -> DiskCache,
     private val network: HttpDataSource,
 ) : DataSource {
+    constructor(context: Context, network: HttpDataSource) : this({ cache(context.applicationContext) }, network)
+
     companion object {
         private var sharedCache: DiskCache? = null
         @Synchronized private fun cache(context: Context): DiskCache = sharedCache ?: DiskCache.Builder()
@@ -27,8 +29,7 @@ internal class RetainedOriginalDataSource(
             .build().also { sharedCache = it }
 
         fun factory(context: Context, http: HttpDataSource.Factory): DataSource.Factory {
-            val app = context.applicationContext
-            return DataSource.Factory { RetainedOriginalDataSource({ cache(app) }, http.createDataSource()) }
+            return DataSource.Factory { RetainedOriginalDataSource(context, http.createDataSource()) }
         }
     }
 

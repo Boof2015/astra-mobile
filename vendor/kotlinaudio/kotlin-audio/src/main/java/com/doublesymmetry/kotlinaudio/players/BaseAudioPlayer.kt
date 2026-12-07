@@ -523,7 +523,7 @@ abstract class BaseAudioPlayer internal constructor(
             .build()
 
         if (uri.scheme == "jellyfin") {
-            return JellyfinMediaSource.create(mediaItem, uri, defaultUserAgent, remoteExtractorsFactory)
+            return JellyfinMediaSource.create(context, mediaItem, uri, defaultUserAgent, remoteExtractorsFactory)
         }
         val hasCustomConfig =
             options != null && (!options.userAgent.isNullOrBlank() || !options.headers.isNullOrEmpty())

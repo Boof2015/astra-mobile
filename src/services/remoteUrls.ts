@@ -7,10 +7,20 @@ import type { Track } from '@/types/audio';
 import type { RemoteConnectionConfig } from '@/types/remote';
 import { getResolvedRemoteConfig, type ResolvedRemoteConfig } from './remoteConfig';
 import { buildSubsonicCoverArtUrl, buildSubsonicStreamUrl } from './subsonic';
-import { buildJellyfinCoverArtUrl, buildJellyfinTrackPath } from './jellyfin';
+import { buildJellyfinCoverArtUrl, buildJellyfinTrackPath, normalizeJellyfinBaseUrl } from './jellyfin';
 
 function connection(cfg: ResolvedRemoteConfig): RemoteConnectionConfig {
   return { baseUrl: cfg.baseUrl, username: cfg.username, password: cfg.password };
+}
+
+function originalAudioKey(cfg: ResolvedRemoteConfig, track: Track, address: string): string {
+  const endpoint = new URL(address);
+  endpoint.search = '';
+  endpoint.password = '';
+  // The provider account and catalog audio revision survive token rotation and cold starts.
+  return JSON.stringify([1, cfg.type, cfg.id, endpoint.href, cfg.username.trim(), track.sourceTrackId,
+    'original', track.sourcePath, track.duration, track.format, track.codec, track.sampleRate,
+    track.bitDepth, track.channels, track.bitrate]);
 }
 
 /** Jellyfin resolves credentials in the Android data source when it opens the track. */
@@ -22,17 +32,13 @@ export function streamRequestForTrack(track: Track): { url: string; retainedAudi
 
   if (cfg.type === 'subsonic') {
     const url = buildSubsonicStreamUrl(connection(cfg), track.sourceTrackId);
-    const endpoint = new URL(url);
-    endpoint.search = '';
-    endpoint.password = '';
-    // Match desktop's account and audio revision fields. The salted URL changes on each Play.
-    const retainedAudioKey = JSON.stringify([1, cfg.type, cfg.id, endpoint.href,
-      cfg.username.trim(), track.sourceTrackId, 'original', track.sourcePath, track.duration,
-      track.format, track.codec, track.sampleRate, track.bitDepth, track.channels, track.bitrate]);
-    return { url, retainedAudioKey };
+    return { url, retainedAudioKey: originalAudioKey(cfg, track, url) };
   }
   if (cfg.type === 'jellyfin') {
-    return { url: buildJellyfinTrackPath(cfg.id, track.sourceTrackId) + '?generation=' + cfg.generation };
+    return {
+      url: buildJellyfinTrackPath(cfg.id, track.sourceTrackId) + '?generation=' + cfg.generation,
+      retainedAudioKey: originalAudioKey(cfg, track, normalizeJellyfinBaseUrl(cfg.baseUrl)),
+    };
   }
   return null;
 }

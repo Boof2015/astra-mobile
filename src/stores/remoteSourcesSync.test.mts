@@ -101,6 +101,24 @@ function playbackAccount(t: TestContext) {
   return () => resolveJellyfinPlaybackRequest(1, generation, 'song', 'old');
 }
 
+test('preparing retained Jellyfin playback checks the queued account without signing in', async t => {
+  const f = setup(t);
+  const config = { id: 1, type: 'jellyfin' as const, baseUrl: 'https://fixture.invalid',
+    username: 'listener', password: 'fixture' };
+  setResolvedRemoteConfig(config);
+  t.after(() => clearResolvedRemoteConfig(config.id));
+  const generation = getResolvedRemoteConfig(1)!.generation;
+  const prepare = () => resolveJellyfinPlaybackRequest(1, generation, 'song', null, false);
+  assert.deepEqual(await prepare(), { url: 'https://fixture.invalid/Audio/song/stream?static=true', headers: null });
+  setResolvedRemoteConfig({ ...config, accessToken: 'cached' });
+  assert.equal((await prepare()).headers?.['X-Emby-Token'], 'cached');
+  setResolvedRemoteConfig({ ...config, username: 'new' });
+  await assert.rejects(prepare(), /source changed/i);
+  clearResolvedRemoteConfig(1);
+  await assert.rejects(prepare(), /source changed/i);
+  assert.equal(f.requests, 0);
+});
+
 test('overlapping playback reads renew one rejected token and reuse the saved replacement', async t => {
   const f = setup(t);
   const open = playbackAccount(t);
@@ -108,7 +126,7 @@ test('overlapping playback reads renew one rejected token and reuse the saved re
   await f.started;
   f.reply.resolve(Response.json({ AccessToken: 'renewed', User: { Id: 'user' } }));
   for (const response of [...await Promise.all(reads), await open()]) {
-    assert.equal(response.headers['X-Emby-Token'], 'renewed');
+    assert.equal(response.headers?.['X-Emby-Token'], 'renewed');
     assert.equal(response.url, 'https://fixture.invalid/Audio/song/stream?static=true');
   }
   assert.equal(auth.get(1).accessToken, 'renewed');

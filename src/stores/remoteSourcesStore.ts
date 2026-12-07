@@ -129,14 +129,16 @@ async function ensureJellyfinAuth(
 const playbackSignIns = new Map<number, Promise<JellyfinAuthContext>>();
 
 export async function resolveJellyfinPlaybackRequest(
-  sourceId: number, generation: number, trackId: string, rejectedToken: string | null,
+  sourceId: number, generation: number, trackId: string, rejectedToken: string | null, allowSignIn = true,
 ) {
   const config = getResolvedRemoteConfig(sourceId);
   if (!config || config.type !== 'jellyfin' || config.generation !== generation) {
     throw new Error('Jellyfin source changed. Select the track again from your library.');
   }
   let token = config.accessToken;
+  const url = buildJellyfinOriginalStreamUrl(config, trackId);
   if (!token || token === rejectedToken) {
+    if (!allowSignIn) return { url, headers: null };
     let signIn = playbackSignIns.get(generation);
     if (!signIn) {
       signIn = authenticateJellyfin(config, { retries: 0 }).then(async auth => {
@@ -157,7 +159,7 @@ export async function resolveJellyfinPlaybackRequest(
     throw new Error('Jellyfin source changed. Select the track again from your library.');
   }
   return {
-    url: buildJellyfinOriginalStreamUrl(config, trackId),
+    url,
     headers: buildJellyfinStreamRequestHeaders(config, token),
   };
 }

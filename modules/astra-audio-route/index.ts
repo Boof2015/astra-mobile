@@ -5,7 +5,7 @@ import type { AudioDiagnosticsSnapshot } from '../../src/audio/audioDiagnostics'
 type AstraAudioRouteEvents = {
   onAudioRouteChanged: (route: AudioOutputRoute | null) => void;
   onJellyfinPlaybackRequest: (event: {
-    id: string; sourceId: number; generation: number; trackId: string; rejectedToken: string | null;
+    id: string; sourceId: number; generation: number; trackId: string; rejectedToken: string | null; allowSignIn: boolean;
   }) => void;
 };
 
