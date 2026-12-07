@@ -14,17 +14,25 @@ function connection(cfg: ResolvedRemoteConfig): RemoteConnectionConfig {
 }
 
 /** Jellyfin resolves credentials in the Android data source when it opens the track. */
-export function streamUrlForTrack(track: Track): string | null {
+export function streamRequestForTrack(track: Track): { url: string; retainedAudioKey?: string } | null {
   if (!track.sourceType || track.sourceType === 'local') return null;
   if (track.sourceId == null || !track.sourceTrackId) return null;
   const cfg = getResolvedRemoteConfig(track.sourceId);
   if (!cfg || cfg.type !== track.sourceType) return null;
 
   if (cfg.type === 'subsonic') {
-    return buildSubsonicStreamUrl(connection(cfg), track.sourceTrackId);
+    const url = buildSubsonicStreamUrl(connection(cfg), track.sourceTrackId);
+    const endpoint = new URL(url);
+    endpoint.search = '';
+    endpoint.password = '';
+    // Match desktop's account and audio revision fields. The salted URL changes on each Play.
+    const retainedAudioKey = JSON.stringify([1, cfg.type, cfg.id, endpoint.href,
+      cfg.username.trim(), track.sourceTrackId, 'original', track.sourcePath, track.duration,
+      track.format, track.codec, track.sampleRate, track.bitDepth, track.channels, track.bitrate]);
+    return { url, retainedAudioKey };
   }
   if (cfg.type === 'jellyfin') {
-    return buildJellyfinTrackPath(cfg.id, track.sourceTrackId) + '?generation=' + cfg.generation;
+    return { url: buildJellyfinTrackPath(cfg.id, track.sourceTrackId) + '?generation=' + cfg.generation };
   }
   return null;
 }

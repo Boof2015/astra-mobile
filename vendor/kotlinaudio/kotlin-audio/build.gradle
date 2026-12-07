@@ -17,6 +17,7 @@
 //   8. TV MediaSession activity reuses the notification's return-to-player intent
 //   9. Jellyfin byte-range requests resolve account credentials at open and renew once on 401
 //  10. remote Ogg playback defers the duration probe until a seek needs its index
+//  11. retain a complete Original response for offline replay under its stable media key
 
 plugins {
   id 'com.android.library'

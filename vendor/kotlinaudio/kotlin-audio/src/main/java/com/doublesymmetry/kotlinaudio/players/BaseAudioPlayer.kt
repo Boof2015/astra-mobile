@@ -119,12 +119,13 @@ abstract class BaseAudioPlayer internal constructor(
     private val sharedLocalDataSourceFactory: DataSource.Factory by lazy {
         DefaultDataSourceFactory(context, defaultUserAgent)
     }
-    private val sharedHttpDataSourceFactory: DataSource.Factory by lazy {
-        enableCaching(DefaultHttpDataSource.Factory().apply {
+    private val httpFactory by lazy {
+        DefaultHttpDataSource.Factory().apply {
             setUserAgent(defaultUserAgent)
             setAllowCrossProtocolRedirects(true)
-        })
+        }
     }
+    private val sharedHttpDataSourceFactory: DataSource.Factory by lazy { enableCaching(httpFactory) }
     private val sharedExtractorsFactory: DefaultExtractorsFactory by lazy {
         DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
     }
@@ -134,6 +135,9 @@ abstract class BaseAudioPlayer internal constructor(
     private val remoteExtractorsFactory by lazy { RemoteExtractorsFactory(sharedExtractorsFactory) }
     private val sharedHttpProgressiveFactory: ProgressiveMediaSource.Factory by lazy {
         ProgressiveMediaSource.Factory(sharedHttpDataSourceFactory, remoteExtractorsFactory)
+    }
+    private val retainedOriginalFactory by lazy {
+        ProgressiveMediaSource.Factory(RetainedOriginalDataSource.factory(context, httpFactory), remoteExtractorsFactory)
     }
 
     val notificationManager: NotificationManager
@@ -511,12 +515,13 @@ abstract class BaseAudioPlayer internal constructor(
 
     protected fun getMediaSourceFromAudioItem(audioItem: AudioItem): MediaSource {
         val uri = Uri.parse(audioItem.audioUrl)
+        val options = audioItem.options
         val mediaItem = MediaItem.Builder()
             .setUri(audioItem.audioUrl)
+            .setCustomCacheKey(options?.retainedAudioKey)
             .setTag(AudioItemHolder(audioItem))
             .build()
 
-        val options = audioItem.options
         if (uri.scheme == "jellyfin") {
             return JellyfinMediaSource.create(mediaItem, uri, defaultUserAgent, remoteExtractorsFactory)
         }
@@ -527,6 +532,8 @@ abstract class BaseAudioPlayer internal constructor(
         if (options?.resourceId == null && !hasCustomConfig && audioItem.type == MediaType.DEFAULT) {
             return if (isUriLocalFile(uri)) {
                 sharedLocalProgressiveFactory.createMediaSource(mediaItem)
+            } else if (options?.retainedAudioKey != null) {
+                retainedOriginalFactory.createMediaSource(mediaItem)
             } else {
                 sharedHttpProgressiveFactory.createMediaSource(mediaItem)
             }

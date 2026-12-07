@@ -16,7 +16,8 @@ interface AudioItem {
 data class AudioItemOptions(
     val headers: MutableMap<String, String>? = null,
     val userAgent: String? = null,
-    val resourceId: Int? = null
+    val resourceId: Int? = null,
+    val retainedAudioKey: String? = null
 )
 
 enum class MediaType(val value: String) {

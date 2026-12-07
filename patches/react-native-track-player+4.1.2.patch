@@ -13,9 +13,15 @@ index ac33473..b4059a8 100644
  //    implementation "com.github.doublesymmetry:kotlin-audio:2.1.0"
  
 diff --git a/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/model/Track.kt b/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/model/Track.kt
-index 02d3cbe..89d6724 100644
+index 02d3cbe..02cf2b4 100644
 --- a/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/model/Track.kt
 +++ b/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/model/Track.kt
+@@ -29,4 +29,4 @@ class Track(context: Context, bundle: Bundle, ratingType: Int) : TrackMetadata()
+     fun toAudioItem(): TrackAudioItem {
+         return TrackAudioItem(this, type, uri.toString(), artist, title, album, artwork.toString(), duration,
+-                AudioItemOptions(headers, userAgent, resourceId))
++                AudioItemOptions(headers, userAgent, resourceId, originalItem?.getString("astraRetainedAudioKey")))
+     }
 @@ -57,6 +57,9 @@ class Track(context: Context, bundle: Bundle, ratingType: Int) : TrackMetadata()
          }
          setMetadata(context, bundle, ratingType)

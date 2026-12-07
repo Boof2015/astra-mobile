@@ -1,6 +1,6 @@
 import type { Track as RntpTrack } from 'react-native-track-player';
 import type { Track } from '@/types/audio';
-import { streamUrlForTrack } from '@/services/remoteUrls';
+import { streamRequestForTrack } from '@/services/remoteUrls';
 import { artworkThumbFromSource, playerBackdropArtworkSource } from '@/library/artwork';
 import {
   parseArtistCreditTransport,
@@ -50,7 +50,7 @@ export function toRntpTrack(track: Track): RntpTrack {
   // (subsonic://|jellyfin://) rides along as `astraPath` so history/favorites/now-
   // playing match the `tracks` row. Local tracks already play from their path.
   const isRemote = !!track.sourceType && track.sourceType !== 'local';
-  const url = isRemote ? (streamUrlForTrack(track) ?? track.path) : track.path;
+  const stream = isRemote ? streamRequestForTrack(track) : null;
   // RNTP hands `artwork` to MediaSession/notification code, which eagerly
   // decodes local files as native Bitmaps. Supplying the full cover here can
   // retain tens of MiB even while Now Playing is closed. Keep that surface
@@ -61,7 +61,8 @@ export function toRntpTrack(track: Track): RntpTrack {
   return {
     id: track.id,
     astraCarQueueEntryId: `${carQueueEpoch}-${++carQueueSequence}`,
-    url,
+    url: stream?.url ?? track.path,
+    astraRetainedAudioKey: stream?.retainedAudioKey,
     title: track.title,
     artist: track.artist,
     album: track.album,
@@ -86,6 +87,7 @@ export function toRntpTrack(track: Track): RntpTrack {
     sourceType: track.sourceType,
     sourceId: track.sourceId,
     sourceTrackId: track.sourceTrackId,
+    sourcePath: track.sourcePath,
     artworkSourceId: track.artworkSourceId,
     astraArtworkData: track.artworkData,
   };
@@ -126,6 +128,7 @@ export function rntpToTrack(rt: RntpTrack): Track {
     sourceType: (rt.sourceType as Track['sourceType']) ?? undefined,
     sourceId: rt.sourceId as number | undefined,
     sourceTrackId: rt.sourceTrackId as string | undefined,
+    sourcePath: rt.sourcePath as string | undefined,
     artworkSourceId: rt.artworkSourceId as string | undefined,
   };
 }

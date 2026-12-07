@@ -33,7 +33,7 @@ function loadAdapter(path: string) {
     };
     if (name.endsWith('/remoteUrls')) return {
       artworkUrlForTrack: () => undefined,
-      streamUrlForTrack: () => 'https://example.test/music',
+      streamRequestForTrack: () => ({ url: 'https://example.test/music' }),
     };
     if (name === './artistCreditTransport') return artistCredits;
     throw new Error(`Unexpected dependency: ${name}`);
