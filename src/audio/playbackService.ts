@@ -1,4 +1,6 @@
 import TrackPlayer, { Event } from 'react-native-track-player';
+import { ToastAndroid } from 'react-native';
+import { startJellyfinPlaybackAuth } from './jellyfinPlaybackAuth';
 import { initializeCarContextSync } from './carSync';
 import { syncWidgetNowPlayingFromTrackPlayer } from './widgetSync';
 import { applyNormalizationForActiveTrack } from './applyNormalization';
@@ -27,6 +29,10 @@ import {
  * controls to the player. Must not depend on React or the JS UI tree.
  */
 export async function PlaybackService(): Promise<void> {
+  startJellyfinPlaybackAuth();
+  TrackPlayer.addEventListener(Event.PlaybackError, ({ code, message }) => {
+    if (code === 'android-jellyfin-access') ToastAndroid.show(message, ToastAndroid.LONG);
+  });
   initializeCarContextSync();
   initializeListeningHistoryTracking();
   void useSleepTimerStore.getState().hydrate().catch(() => {});

@@ -4,9 +4,13 @@ import type { AudioDiagnosticsSnapshot } from '../../src/audio/audioDiagnostics'
 
 type AstraAudioRouteEvents = {
   onAudioRouteChanged: (route: AudioOutputRoute | null) => void;
+  onJellyfinPlaybackRequest: (event: {
+    id: string; sourceId: number; generation: number; trackId: string; rejectedToken: string | null;
+  }) => void;
 };
 
 declare class AstraAudioRouteModuleType extends NativeModule<AstraAudioRouteEvents> {
+  finishJellyfinPlaybackRequest(id: string, url: string | null, token: string | null, authorization: string | null, error: string | null): void;
   getCurrentRoute(): AudioOutputRoute | null;
   getAudioDiagnostics(): AudioDiagnosticsSnapshot;
   start(): void;
@@ -18,6 +22,7 @@ const native = requireOptionalNativeModule<AstraAudioRouteModuleType>('AstraAudi
 export const isAstraAudioRouteAvailable = native !== null;
 
 export const AstraAudioRoute = native ?? {
+  finishJellyfinPlaybackRequest: () => {},
   addListener: () => ({ remove: () => {} }),
   removeAllListeners: () => {},
   getCurrentRoute: () => null,

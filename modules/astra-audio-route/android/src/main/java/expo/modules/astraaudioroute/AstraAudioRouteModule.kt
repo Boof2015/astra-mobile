@@ -30,7 +30,15 @@ class AstraAudioRouteModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("AstraAudioRoute")
 
-    Events("onAudioRouteChanged")
+    Events("onAudioRouteChanged", "onJellyfinPlaybackRequest")
+
+    OnCreate {
+      JellyfinPlaybackBridge.notifyRequest = { event -> sendEvent("onJellyfinPlaybackRequest", event) }
+    }
+
+    Function("finishJellyfinPlaybackRequest") { id: String, url: String?, token: String?, authorization: String?, error: String? ->
+      JellyfinPlaybackBridge.finish(id, url, token, authorization, error)
+    }
 
     Function("getCurrentRoute") {
       snapshotRoute()
@@ -49,6 +57,7 @@ class AstraAudioRouteModule : Module() {
     }
 
     OnDestroy {
+      JellyfinPlaybackBridge.disconnect()
       stopListening()
     }
   }

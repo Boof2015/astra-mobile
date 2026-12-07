@@ -16,6 +16,7 @@ const secrets = moduleUrl(`
   export const deleteRemoteSecret = async id => { auth.delete(id); passwords.delete(id); };
 `);
 const aliases: Record<string, string> = {
+  'expo-crypto': 'node:crypto',
   '../../modules/astra-library-scanner': bridge,
   '../../modules/astra-car': moduleUrl('export const AstraCar = { registerArtworkSource() {} }'),
   '@/services/remoteCredentials': secrets,
@@ -27,7 +28,8 @@ const hook = registerHooks({ resolve(name, context, next) {
   if (name.startsWith('@/')) return next(new URL(`../${name.slice(2)}.ts`, import.meta.url).href, context);
   return next(name, context);
 } });
-const { useRemoteSourcesStore: store } = await import('./remoteSourcesStore.ts');
+const { useRemoteSourcesStore: store, resolveJellyfinPlaybackRequest } = await import('./remoteSourcesStore.ts');
+const { setResolvedRemoteConfig, getResolvedRemoteConfig, clearResolvedRemoteConfig } = await import('../services/remoteConfig.ts');
 const { AstraLibraryData: db } = await import(bridge);
 const { auth, passwords } = await import(secrets);
 hook.deregister();
@@ -89,6 +91,42 @@ function setup(t: TestContext, type = 'jellyfin') {
     get catalog() { return catalog; }, get requests() { return requests; },
   };
 }
+
+function playbackAccount(t: TestContext) {
+  const config = { id: 1, type: 'jellyfin' as const, baseUrl: 'https://fixture.invalid',
+    username: 'old', password: 'fixture', accessToken: 'old', userId: 'user' };
+  setResolvedRemoteConfig(config);
+  t.after(() => clearResolvedRemoteConfig(1));
+  const generation = getResolvedRemoteConfig(1)!.generation;
+  return () => resolveJellyfinPlaybackRequest(1, generation, 'song', 'old');
+}
+
+test('overlapping playback reads renew one rejected token and reuse the saved replacement', async t => {
+  const f = setup(t);
+  const open = playbackAccount(t);
+  const reads = [open(), open()];
+  await f.started;
+  f.reply.resolve(Response.json({ AccessToken: 'renewed', User: { Id: 'user' } }));
+  for (const response of [...await Promise.all(reads), await open()]) {
+    assert.equal(response.headers['X-Emby-Token'], 'renewed');
+    assert.equal(response.url, 'https://fixture.invalid/Audio/song/stream?static=true');
+  }
+  assert.equal(auth.get(1).accessToken, 'renewed');
+  assert.equal(f.requests, 1);
+});
+
+test('a late playback sign-in cannot write credentials after an account switch', async t => {
+  const f = setup(t);
+  const open = playbackAccount(t);
+  const read = open();
+  await f.started;
+  await f.updateSource(1, { username: 'new' });
+  f.reply.resolve(Response.json({ AccessToken: 'obsolete', User: { Id: 'user' } }));
+  await assert.rejects(read, /source changed/i);
+  await assert.rejects(open(), /source changed/i);
+  assert.equal(auth.get(1).accessToken, null);
+  assert.equal(f.requests, 1);
+});
 
 for (const action of ['disable', 'remove', 'account', 'server', 'password']) {
   test(`${action} cancels a pending catalog and discards its late result`, async t => {

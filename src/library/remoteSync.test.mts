@@ -8,6 +8,7 @@ import type { RemoteCatalogTrack, RemoteSourceRow } from '../types/remote.ts';
 const nativeModule = 'data:text/javascript,export const AstraLibraryData = {}';
 const { AstraLibraryData } = await import(nativeModule);
 const hook = registerHooks({ resolve(specifier, context, next) {
+  if (specifier === 'expo-crypto') return next('node:crypto', context);
   if (specifier.endsWith('/modules/astra-library-scanner')) return next(nativeModule, context);
   if (specifier.startsWith('@/')) return next(new URL(`../${specifier.slice(2)}.ts`, import.meta.url).href, context);
   return next(specifier, context);

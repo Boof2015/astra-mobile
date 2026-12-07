@@ -1,10 +1,9 @@
 // Subsonic client — ported from desktop Astra (src/main/services/subsonic.ts).
-// Changes vs desktop: Node `crypto` (md5 token + random salt) -> src/lib/hash;
-// the ArrayBuffer stream/cover fetchers are dropped (ExoPlayer + expo-image fetch
-// the URLs directly), and a sync `buildSubsonicCoverArtUrl` is added.
+// ExoPlayer and expo-image fetch the signed stream and cover URLs directly.
 
+import { getRandomValues } from 'expo-crypto';
 import { fetchRemote } from '@/services/remoteTransport';
-import { md5Hex, randomSaltHex } from '@/lib/hash';
+import { md5Hex } from '@/lib/hash';
 import type {
   RemoteCatalogTrack,
   RemoteConnectionConfig,
@@ -181,7 +180,8 @@ function buildAuthQuery(
     throw new Error('Password is required.');
   }
 
-  const salt = randomSaltHex(6);
+  const bytes = getRandomValues(new Uint8Array(6));
+  const salt = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
   const token = md5Hex(`${password}${salt}`);
 
   const query: Record<string, string> = {

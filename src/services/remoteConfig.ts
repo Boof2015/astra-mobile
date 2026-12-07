@@ -19,13 +19,19 @@ export interface ResolvedRemoteConfig {
   userId?: string;
 }
 
-const registry = new Map<number, ResolvedRemoteConfig>();
+const registry = new Map<number, ResolvedRemoteConfig & { generation: number }>();
+// A native player may outlive a JS runtime. Its queued account handles must expire too.
+let nextGeneration = Date.now();
 
 export function setResolvedRemoteConfig(config: ResolvedRemoteConfig): void {
-  registry.set(config.id, config);
+  const old = registry.get(config.id);
+  const sameAccount = old && old.type === config.type && old.baseUrl === config.baseUrl &&
+    old.username === config.username && old.password === config.password &&
+    (!old.userId || !config.userId || old.userId === config.userId);
+  registry.set(config.id, { ...config, generation: sameAccount ? old.generation : nextGeneration++ });
 }
 
-export function getResolvedRemoteConfig(id: number): ResolvedRemoteConfig | undefined {
+export function getResolvedRemoteConfig(id: number) {
   return registry.get(id);
 }
 

@@ -19,6 +19,7 @@ import {
 } from '@/services/remoteCredentials';
 import {
   clearResolvedRemoteConfig,
+  getResolvedRemoteConfig,
   setResolvedRemoteConfig,
   updateResolvedRemoteAuth,
 } from '@/services/remoteConfig';
@@ -26,6 +27,8 @@ import {
   authenticateJellyfin,
   checkJellyfinSession,
   buildJellyfinDeviceId,
+  buildJellyfinOriginalStreamUrl,
+  buildJellyfinStreamRequestHeaders,
   testJellyfinConnection,
   type JellyfinAuthContext,
 } from '@/services/jellyfin';
@@ -59,6 +62,7 @@ async function hydrateRegistry(source: RemoteSourceRow): Promise<RemoteConnectio
     getRemoteSecureAuth(source.id),
   ]);
   if (password == null) {
+    clearResolvedRemoteConfig(source.id);
     AstraCar.registerArtworkSource(source.id, null);
     return null;
   }
@@ -97,6 +101,15 @@ function cancelSourceSync(id: number): void {
   useRemoteSourcesStore.setState(state => ({ progressById: { ...state.progressById, [id]: null } }));
 }
 
+// Call while holding the source write lock so an edit cannot interleave with these writes.
+async function saveJellyfinAuth(id: number, config: RemoteConnectionConfig, auth: JellyfinAuthContext) {
+  await setRemoteSecureAuth(id, { ...auth, deviceId: buildJellyfinDeviceId(config) });
+  updateResolvedRemoteAuth(id, auth);
+  const artTemplate = buildCoverArtUrlTemplate(id);
+  await setRemoteArtAuth(id, artTemplate);
+  AstraCar.registerArtworkSource(id, artTemplate);
+}
+
 /** Ensure a usable Jellyfin token, authenticating + persisting it if missing. */
 async function ensureJellyfinAuth(
   source: RemoteSourceRow,
@@ -109,18 +122,44 @@ async function ensureJellyfinAuth(
     return { accessToken: cached.accessToken, userId: cached.userId };
   }
   const auth = await authenticateJellyfin(config, { signal });
-  await withRemoteSourceWrite(source.id, async () => {
-    await setRemoteSecureAuth(source.id, {
-      accessToken: auth.accessToken,
-      userId: auth.userId,
-      deviceId: buildJellyfinDeviceId(config),
-    });
-    updateResolvedRemoteAuth(source.id, auth);
-    const artTemplate = buildCoverArtUrlTemplate(source.id);
-    if (artTemplate) await setRemoteArtAuth(source.id, artTemplate);
-    AstraCar.registerArtworkSource(source.id, artTemplate ?? null);
-  }, signal);
+  await withRemoteSourceWrite(source.id, () => saveJellyfinAuth(source.id, config, auth), signal);
   return auth;
+}
+
+const playbackSignIns = new Map<number, Promise<JellyfinAuthContext>>();
+
+export async function resolveJellyfinPlaybackRequest(
+  sourceId: number, generation: number, trackId: string, rejectedToken: string | null,
+) {
+  const config = getResolvedRemoteConfig(sourceId);
+  if (!config || config.type !== 'jellyfin' || config.generation !== generation) {
+    throw new Error('Jellyfin source changed. Select the track again from your library.');
+  }
+  let token = config.accessToken;
+  if (!token || token === rejectedToken) {
+    let signIn = playbackSignIns.get(generation);
+    if (!signIn) {
+      signIn = authenticateJellyfin(config, { retries: 0 }).then(async auth => {
+        await withRemoteSourceWrite(sourceId, async () => {
+          const current = getResolvedRemoteConfig(sourceId);
+          if (current?.generation !== generation || (current.userId && current.userId !== auth.userId)) {
+            throw new Error('Jellyfin source changed. Select the track again from your library.');
+          }
+          await saveJellyfinAuth(sourceId, config, auth);
+        });
+        return auth;
+      }).finally(() => playbackSignIns.delete(generation));
+      playbackSignIns.set(generation, signIn);
+    }
+    token = (await signIn).accessToken;
+  }
+  if (getResolvedRemoteConfig(sourceId)?.generation !== generation) {
+    throw new Error('Jellyfin source changed. Select the track again from your library.');
+  }
+  return {
+    url: buildJellyfinOriginalStreamUrl(config, trackId),
+    headers: buildJellyfinStreamRequestHeaders(config, token),
+  };
 }
 
 interface RemoteSourcesStore {

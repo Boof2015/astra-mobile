@@ -9,6 +9,7 @@ import { initializeCarContextSync } from './carSync';
 import { AstraCar } from '../../modules/astra-car';
 import { usePlayerStore, type RepeatMode as RepeatModeStr } from '@/stores/playerStore';
 import { useQueueStore } from '@/stores/queueStore';
+import { useRemoteSourcesStore } from '@/stores/remoteSourcesStore';
 import { usePlaybackTargetStore } from '@/stores/playbackTargetStore';
 import { markNowPlayingTrackTransitionDirection } from '@/stores/nowPlayingTrackTransitionStore';
 import type {
@@ -295,6 +296,9 @@ async function materializeRestoredSession(): Promise<void> {
     // Remote stream URLs can expire or the server can move between relaunch and
     // Play. Rebuild every RNTP row from its stable Astra identity at the lazy
     // materialization boundary so URL resolution is fresh.
+    if (!useRemoteSourcesStore.getState().initialized && queue.tracks.some(track => track.sourceId != null)) {
+      await useRemoteSourcesStore.getState().init();
+    }
     const materializedTracks = queue.tracks.map((track) => ({
       ...toRntpTrack(rntpToTrack(track)),
       astraCarQueueEntryId: track.astraCarQueueEntryId,
@@ -519,6 +523,9 @@ async function startVirtualWindow(
   source: PlaybackSource,
   shuffle: boolean,
 ): Promise<void> {
+  if (!useRemoteSourcesStore.getState().initialized && window.items.some(item => item.source_id != null)) {
+    await useRemoteSourcesStore.getState().init();
+  }
   const queueTracks = window.items.map((item) => toVirtualRntpTrack(item, window.sessionId, window.sessionEpoch));
   const startIndex = window.items.findIndex((item) => item.queuePosition === window.activePosition);
   if (startIndex < 0) throw new Error('This song is no longer available.');

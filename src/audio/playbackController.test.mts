@@ -138,6 +138,7 @@ async function harness(options: {
     '../../modules/astra-car': { AstraCar: {} },
     './carSync': { initializeCarContextSync: () => {} },
     './trackPlayer': { setupPlayer: async () => {} },
+    '@/stores/remoteSourcesStore': { useRemoteSourcesStore: { getState: () => ({ initialized: true }) } },
     '@/stores/playbackTargetStore': { usePlaybackTargetStore: { getState: () => ({ setTarget: async () => {} }) } },
     '@/stores/nowPlayingTrackTransitionStore': { markNowPlayingTrackTransitionDirection: () => {} },
     '@/library/trackAdapter': { dbTrackToTrack: (track: TestTrack) => ({ ...track }) },

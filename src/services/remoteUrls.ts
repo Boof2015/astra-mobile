@@ -7,25 +7,24 @@ import type { Track } from '@/types/audio';
 import type { RemoteConnectionConfig } from '@/types/remote';
 import { getResolvedRemoteConfig, type ResolvedRemoteConfig } from './remoteConfig';
 import { buildSubsonicCoverArtUrl, buildSubsonicStreamUrl } from './subsonic';
-import { buildJellyfinCoverArtUrl, buildJellyfinStreamUrl } from './jellyfin';
+import { buildJellyfinCoverArtUrl, buildJellyfinTrackPath } from './jellyfin';
 
 function connection(cfg: ResolvedRemoteConfig): RemoteConnectionConfig {
   return { baseUrl: cfg.baseUrl, username: cfg.username, password: cfg.password };
 }
 
-/** Build the playable HTTP stream URL for a remote track, or null if unavailable. */
+/** Jellyfin resolves credentials in the Android data source when it opens the track. */
 export function streamUrlForTrack(track: Track): string | null {
   if (!track.sourceType || track.sourceType === 'local') return null;
   if (track.sourceId == null || !track.sourceTrackId) return null;
   const cfg = getResolvedRemoteConfig(track.sourceId);
-  if (!cfg) return null;
+  if (!cfg || cfg.type !== track.sourceType) return null;
 
   if (cfg.type === 'subsonic') {
     return buildSubsonicStreamUrl(connection(cfg), track.sourceTrackId);
   }
   if (cfg.type === 'jellyfin') {
-    if (!cfg.accessToken) return null;
-    return buildJellyfinStreamUrl(connection(cfg), track.sourceTrackId, cfg.accessToken);
+    return buildJellyfinTrackPath(cfg.id, track.sourceTrackId) + '?generation=' + cfg.generation;
   }
   return null;
 }

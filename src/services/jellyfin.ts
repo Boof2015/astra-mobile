@@ -1,8 +1,7 @@
 // Jellyfin client — ported from desktop Astra (src/main/services/jellyfin.ts).
 // Changes vs desktop: Node `crypto` (sha1 device id) -> src/lib/hash; the
 // ArrayBuffer stream/cover fetchers are dropped (ExoPlayer + expo-image fetch the
-// URLs directly). Stream/transcode/cover URLs already embed `api_key`, so they are
-// self-contained — no per-track auth headers needed at playback time.
+// URLs directly). Original playback authenticates each media request in headers.
 
 import { fetchRemote } from '@/services/remoteTransport';
 import { sha1Hex } from '@/lib/hash';
@@ -171,6 +170,13 @@ function buildJellyfinAuthorizationHeader(
   return `MediaBrowser ${parts.join(', ')}`;
 }
 
+export function buildJellyfinStreamRequestHeaders(config: RemoteConnectionConfig, accessToken: string) {
+  return {
+    'X-Emby-Authorization': buildJellyfinAuthorizationHeader(config, { token: accessToken }),
+    'X-Emby-Token': accessToken,
+  };
+}
+
 function buildJellyfinUrl(
   config: RemoteConnectionConfig,
   endpoint: string,
@@ -236,10 +242,7 @@ async function requestJellyfinJson(
         signal: merged.signal,
         headers: {
           Accept: 'application/json',
-          'X-Emby-Authorization': buildJellyfinAuthorizationHeader(config, {
-            token: authContext.accessToken,
-          }),
-          'X-Emby-Token': authContext.accessToken,
+          ...buildJellyfinStreamRequestHeaders(config, authContext.accessToken),
         },
       });
 
@@ -566,14 +569,12 @@ export function parseJellyfinTrackPath(
   }
 }
 
-export function buildJellyfinStreamUrl(
+export function buildJellyfinOriginalStreamUrl(
   config: RemoteConnectionConfig,
   sourceTrackId: string,
-  accessToken: string
 ): string {
   return buildJellyfinUrl(config, `/Audio/${encodeURIComponent(sourceTrackId)}/stream`, {
     static: true,
-    api_key: accessToken,
   }).toString();
 }
 

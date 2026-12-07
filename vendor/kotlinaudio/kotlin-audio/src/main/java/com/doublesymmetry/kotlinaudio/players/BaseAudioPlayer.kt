@@ -509,6 +509,9 @@ abstract class BaseAudioPlayer internal constructor(
             .build()
 
         val options = audioItem.options
+        if (uri.scheme == "jellyfin") {
+            return JellyfinMediaSource.create(mediaItem, uri, defaultUserAgent, sharedExtractorsFactory)
+        }
         val hasCustomConfig =
             options != null && (!options.userAgent.isNullOrBlank() || !options.headers.isNullOrEmpty())
 
@@ -822,15 +825,16 @@ abstract class BaseAudioPlayer internal constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val _playbackError = PlaybackError(
+            val access = error.jellyfinFailure()
+            val _playbackError = if (access != null) PlaybackError("jellyfin-access", access.message) else PlaybackError(
                 error.errorCodeName
                     .replace("ERROR_CODE_", "")
                     .lowercase(Locale.getDefault())
                     .replace("_", "-"),
                 error.message
             )
-            playerEventHolder.updatePlaybackError(_playbackError)
             playbackError = _playbackError
+            playerEventHolder.updatePlaybackError(_playbackError)
             playerState = AudioPlayerState.ERROR
         }
     }
