@@ -97,8 +97,8 @@ internal object RemoteMediaSource {
                 val credentials = target.credentials ?: RemotePlaybackBridge.resolve(identity, null)
                 jellyfinCall(request, credentials) { rejected -> RemotePlaybackBridge.resolve(identity, rejected) }
             }
-            val upstream = OkHttpDataSource.Factory(calls).setUserAgent(userAgent).createDataSource()
-            val source = if (item.localConfiguration?.customCacheKey != null) RetainedOriginalDataSource(context, upstream) else upstream
+            val upstream = OkHttpDataSource.Factory(calls).setUserAgent(userAgent)
+            val source = if (item.localConfiguration?.customCacheKey != null) RetainedOriginalDataSource(context, upstream) else upstream.createDataSource()
             ResolvingDataSource(source) { spec ->
                 // Even a disk hit must still belong to the queued account generation.
                 target = RemotePlaybackBridge.prepare(identity)

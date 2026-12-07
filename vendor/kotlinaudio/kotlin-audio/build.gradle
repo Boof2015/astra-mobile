@@ -19,6 +19,7 @@
 //  10. remote Ogg playback defers the duration probe until a seek needs its index
 //  11. retain complete Subsonic and Jellyfin Originals for offline replay under a stable media key
 //  12. resolve queued Subsonic and Jellyfin accounts before opening retained or network audio
+//  13. share one demand-driven Original transfer and give overlapping readers independent byte positions
 
 plugins {
   id 'com.android.library'
@@ -57,6 +58,7 @@ dependencies {
   api 'com.jakewharton.timber:timber:5.0.1'
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+  androidTestImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
   androidTestImplementation 'androidx.test:core:1.6.1'
   androidTestImplementation 'androidx.test.ext:junit:1.2.1'
   androidTestImplementation 'androidx.test:runner:1.6.2'
