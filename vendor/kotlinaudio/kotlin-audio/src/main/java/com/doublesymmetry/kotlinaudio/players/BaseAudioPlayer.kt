@@ -131,8 +131,9 @@ abstract class BaseAudioPlayer internal constructor(
     private val sharedLocalProgressiveFactory: ProgressiveMediaSource.Factory by lazy {
         ProgressiveMediaSource.Factory(sharedLocalDataSourceFactory, sharedExtractorsFactory)
     }
+    private val remoteExtractorsFactory by lazy { RemoteExtractorsFactory(sharedExtractorsFactory) }
     private val sharedHttpProgressiveFactory: ProgressiveMediaSource.Factory by lazy {
-        ProgressiveMediaSource.Factory(sharedHttpDataSourceFactory, sharedExtractorsFactory)
+        ProgressiveMediaSource.Factory(sharedHttpDataSourceFactory, remoteExtractorsFactory)
     }
 
     val notificationManager: NotificationManager
@@ -167,8 +168,15 @@ abstract class BaseAudioPlayer internal constructor(
 
     val duration: Long
         get() {
-            return if (exoPlayer.duration == C.TIME_UNSET) 0
-            else exoPlayer.duration
+            val measured = exoPlayer.duration
+            if (measured != C.TIME_UNSET) return measured
+            val item = currentItem ?: return 0
+            // Show the catalog duration while a remote Ogg has deferred its last-page read.
+            val url = item.audioUrl
+            return if (!exoPlayer.isCurrentMediaItemLive &&
+                (url.startsWith("jellyfin://") || url.startsWith("https://") || url.startsWith("http://"))) {
+                item.duration ?: 0
+            } else 0
         }
 
     val isCurrentMediaItemLive: Boolean
@@ -510,7 +518,7 @@ abstract class BaseAudioPlayer internal constructor(
 
         val options = audioItem.options
         if (uri.scheme == "jellyfin") {
-            return JellyfinMediaSource.create(mediaItem, uri, defaultUserAgent, sharedExtractorsFactory)
+            return JellyfinMediaSource.create(mediaItem, uri, defaultUserAgent, remoteExtractorsFactory)
         }
         val hasCustomConfig =
             options != null && (!options.userAgent.isNullOrBlank() || !options.headers.isNullOrEmpty())
@@ -560,7 +568,10 @@ abstract class BaseAudioPlayer internal constructor(
             MediaType.DASH -> createDashSource(mediaItem, factory)
             MediaType.HLS -> createHlsSource(mediaItem, factory)
             MediaType.SMOOTH_STREAMING -> createSsSource(mediaItem, factory)
-            else -> createProgressiveSource(mediaItem, factory)
+            else -> {
+                val extractors = if (isUriLocalFile(uri) || options?.resourceId != null) sharedExtractorsFactory else remoteExtractorsFactory
+                ProgressiveMediaSource.Factory(factory, extractors).createMediaSource(mediaItem)
+            }
         }
     }
 
@@ -576,17 +587,6 @@ abstract class BaseAudioPlayer internal constructor(
 
     private fun createSsSource(mediaItem: MediaItem, factory: DataSource.Factory?): MediaSource {
         return SsMediaSource.Factory(DefaultSsChunkSource.Factory(factory!!), factory)
-            .createMediaSource(mediaItem)
-    }
-
-    private fun createProgressiveSource(
-        mediaItem: MediaItem,
-        factory: DataSource.Factory
-    ): ProgressiveMediaSource {
-        return ProgressiveMediaSource.Factory(
-            factory, DefaultExtractorsFactory()
-                .setConstantBitrateSeekingEnabled(true)
-        )
             .createMediaSource(mediaItem)
     }
 

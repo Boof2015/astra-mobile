@@ -16,6 +16,7 @@
 //   7. passive audio diagnostics via analytics + a forwarding sink/default buffer provider
 //   8. TV MediaSession activity reuses the notification's return-to-player intent
 //   9. Jellyfin byte-range requests resolve account credentials at open and renew once on 401
+//  10. remote Ogg playback defers the duration probe until a seek needs its index
 
 plugins {
   id 'com.android.library'
@@ -32,6 +33,7 @@ android {
   }
 
   packagingOptions { jniLibs { pickFirsts += ["**/libc++_shared.so"] } }
+  sourceSets.androidTest.assets.srcDir("$projectDir/../../../test/fixtures/analysis")
   compileOptions {
     sourceCompatibility JavaVersion.VERSION_17
     targetCompatibility JavaVersion.VERSION_17

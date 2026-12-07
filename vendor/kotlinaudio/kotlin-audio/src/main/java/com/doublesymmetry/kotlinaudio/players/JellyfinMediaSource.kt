@@ -4,7 +4,7 @@ import android.net.Uri
 import com.google.android.exoplayer2.C
 import com.google.android.exoplayer2.MediaItem
 import com.google.android.exoplayer2.ext.okhttp.OkHttpDataSource
-import com.google.android.exoplayer2.extractor.DefaultExtractorsFactory
+import com.google.android.exoplayer2.extractor.ExtractorsFactory
 import com.google.android.exoplayer2.source.ProgressiveMediaSource
 import com.google.android.exoplayer2.upstream.DataSource
 import com.google.android.exoplayer2.upstream.DefaultLoadErrorHandlingPolicy
@@ -75,7 +75,7 @@ internal object JellyfinMediaSource {
 
     // ExoPlayer may reopen for duration discovery and seeks. Each data source owns its
     // request context while all sources share the HTTP connection pool.
-    fun create(item: MediaItem, identity: Uri, userAgent: String, extractors: DefaultExtractorsFactory): ProgressiveMediaSource {
+    fun create(item: MediaItem, identity: Uri, userAgent: String, extractors: ExtractorsFactory): ProgressiveMediaSource {
         val factory = DataSource.Factory {
             lateinit var credentials: JellyfinPlaybackBridge.Request
             val calls = Call.Factory { request ->
