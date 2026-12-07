@@ -287,6 +287,7 @@ export interface RecentTimelineCursor {
 }
 
 export interface RecentTimelineEntry<T> {
+  availability_reason?: RecentTrackSummary['availability_reason'];
   kind: 'session' | 'summary';
   id: string;
   path: string;
@@ -513,6 +514,7 @@ declare class AstraLibraryDataModuleType extends NativeModule<AstraLibraryDataEv
   ): Promise<T>;
   updateRemoteSource(sourceId: number, fields: Record<string, unknown>): Promise<void>;
   setRemoteSourceStatus(sourceId: number, status: string, error: string | null): Promise<void>;
+  countRemoteSourceTracks(sourceId: number): Promise<number>;
   deleteRemoteSource(sourceId: number, purgeCatalog: boolean): Promise<void>;
   replaceRemoteUserState(
     sourceId: number,

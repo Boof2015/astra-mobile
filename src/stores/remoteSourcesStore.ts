@@ -24,10 +24,12 @@ import {
 } from '@/services/remoteConfig';
 import {
   authenticateJellyfin,
+  checkJellyfinSession,
   buildJellyfinDeviceId,
   testJellyfinConnection,
   type JellyfinAuthContext,
 } from '@/services/jellyfin';
+import { RemoteSourceOfflineError } from '@/services/remoteTransport';
 import { testSubsonicConnection } from '@/services/subsonic';
 import { checkRemoteSyncSignal, syncRemoteSource, withRemoteSourceWrite } from '@/library/remoteSync';
 import { useLibraryStore } from '@/stores/libraryStore';
@@ -132,7 +134,7 @@ interface RemoteSourcesStore {
   testSource: (input: RemoteSourceTestInput) => Promise<RemoteSourceTestResult>;
   createSource: (input: RemoteSourceCreateInput) => Promise<RemoteSourceRow>;
   updateSource: (id: number, input: RemoteSourceUpdateInput) => Promise<void>;
-  deleteSource: (id: number, purgeTracks: boolean) => Promise<void>;
+  deleteSource: (id: number, purgeTracks?: boolean, expectedCount?: number) => Promise<void>;
   syncSource: (id: number) => Promise<void>;
   syncAll: () => Promise<void>;
 }
@@ -268,20 +270,22 @@ export const useRemoteSourcesStore = create<RemoteSourcesStore>((set, get) => ({
       if (updated) await hydrateRegistry(updated);
     });
     await get().refresh();
+    if (input.enabled !== undefined) await useLibraryStore.getState().refresh();
   },
 
-  deleteSource: async (id, purgeTracks) => {
+  deleteSource: async (id, purgeTracks = false, expectedCount) => {
     cancelSourceSync(id);
     await withRemoteSourceWrite(id, async () => {
+      if (expectedCount !== undefined && await AstraLibraryData.countRemoteSourceTracks(id) !== expectedCount) {
+        throw new Error('The track count changed. Review the updated count and try again.');
+      }
       await AstraLibraryData.deleteRemoteSource(id, purgeTracks);
       AstraCar.registerArtworkSource(id, null);
       clearResolvedRemoteConfig(id);
       await deleteRemoteSecret(id);
     });
     await get().refresh();
-    if (purgeTracks) {
-      await useLibraryStore.getState().refresh();
-    }
+    await useLibraryStore.getState().refresh();
   },
 
   syncSource: async (id) => {
@@ -292,12 +296,16 @@ export const useRemoteSourcesStore = create<RemoteSourcesStore>((set, get) => ({
     const onProgress = (progress: RemoteSyncProgress) => {
       if (!signal.aborted) set(state => ({ progressById: { ...state.progressById, [id]: progress } }));
     };
+    let wasOffline = false;
+    let reachable = false;
+    let probe: (() => Promise<void>) | undefined;
     onProgress({ phase: 'connecting', current: 0, total: 0, detail: null });
 
     try {
       const connection = await withRemoteSourceWrite(id, async () => {
         const source = await AstraLibraryData.getRemoteSource<RemoteSourceRow>(id);
         if (!source?.enabled) return null;
+        wasOffline = source.last_status === 'offline';
         const config = await hydrateRegistry(source);
         if (!config) throw new Error('Missing stored password.');
         return { source, config };
@@ -306,12 +314,26 @@ export const useRemoteSourcesStore = create<RemoteSourcesStore>((set, get) => ({
       checkRemoteSyncSignal(signal);
       const { source, config } = connection;
       const authContext = source.type === 'jellyfin' ? await ensureJellyfinAuth(source, config, signal) : undefined;
+      probe = authContext ? () => checkJellyfinSession(config, authContext, signal)
+        : () => testSubsonicConnection(config, { signal, retries: 0 });
+      if (wasOffline) {
+        await probe();
+        reachable = true;
+        await withRemoteSourceWrite(id, () => AstraLibraryData.setRemoteSourceStatus(id, 'reachable', null), signal);
+      }
       const result = await syncRemoteSource(source, config, { onProgress, authContext, signal });
       await withRemoteSourceWrite(id, () => AstraLibraryData.setRemoteSourceStatus(id, 'ok', result.userStateWarning), signal);
       await useLibraryStore.getState().refresh();
     } catch (error) {
+      // A failing catalog endpoint can coexist with a healthy server. Probe outside
+      // the write lock so a disable or removal can still cancel this request.
+      if (error instanceof RemoteSourceOfflineError && probe && !wasOffline && !signal.aborted) {
+        reachable = await probe().then(() => true, () => false);
+      }
       if (!signal.aborted) await withRemoteSourceWrite(id, async () => {
-        if (!signal.aborted) await AstraLibraryData.setRemoteSourceStatus(id, 'error', errorMessage(error));
+        if (signal.aborted) return;
+        const status = !reachable && (wasOffline || error instanceof RemoteSourceOfflineError) ? 'offline' : 'error';
+        await AstraLibraryData.setRemoteSourceStatus(id, status, errorMessage(error));
       });
     } finally {
       if (activeSyncs.get(id) === controller) {

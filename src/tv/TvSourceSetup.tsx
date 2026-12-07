@@ -1,3 +1,5 @@
+import { onboardingServerStatus } from '@/components/sources/sourceStatus';
+import { TvRemoveServer } from './TvRemoveServer';
 import { useEffect, useState } from 'react';
 import { Keyboard } from 'react-native';
 import { useLibraryStore } from '@/stores/libraryStore';
@@ -29,7 +31,7 @@ export function TvSourceSetup({ close, next }: { close: () => void; next: () => 
     else if (page.kind === 'rename') { setEntry('rename'); setPage({ kind: 'detail', source: 'server', id: page.id }); }
     else if (page.kind === 'remove') { setEntry('remove'); setPage({ kind: 'detail', source: page.source, id: page.id }); }
   };
-  useTvBackHandler(active && page.kind !== 'local' && page.kind !== 'server', () => {
+  useTvBackHandler(active && page.kind !== 'local' && page.kind !== 'server' && !(page.kind === 'remove' && page.source === 'server'), () => {
     if (Keyboard.isVisible()) Keyboard.dismiss(); else back(); return true;
   });
   const run = (fn: () => Promise<void>) => {
@@ -54,10 +56,12 @@ export function TvSourceSetup({ close, next }: { close: () => void; next: () => 
   let title = 'Your music'; let description = 'Here’s what you’ve added. Scans can keep running while you finish setup.';
   let choices: SetupChoice[] = [];
   if (page.kind === 'remove') {
+    if (page.source === 'server') return <TvRemoveServer id={page.id} name={remote.sources.find(item => item.id === page.id)?.name ?? 'server'}
+      close={back} done={() => summary('add')} />;
     return <TvSetupPage title="Remove this source?" description="Its music will leave this library. Your music files and server are kept." back={back} initial="cancel" choices={[
       { id: 'cancel', label: 'Keep source', run: back },
       { id: 'remove', label: busy ? 'Removing…' : 'Remove source', disabled: busy, run: () => run(async () => {
-        if (page.source === 'local') await library.removeFolder(page.id); else await remote.deleteSource(page.id, true);
+        await library.removeFolder(page.id);
         summary('add');
       }) },
     ]} message={message} />;
@@ -77,7 +81,8 @@ export function TvSourceSetup({ close, next }: { close: () => void; next: () => 
       choices = [
         { id: 'rename', label: 'Name this connection', icon: 'create-outline', run: () => setPage({ kind: 'rename', id: page.id }) },
         { id: 'edit', label: 'Edit connection', icon: 'server-outline', run: () => { if (source) setPage({ kind: 'server', type: source.type, id: source.id }); } },
-        { id: 'sync', label: progress ? 'Syncing…' : 'Sync library', disabled: !!progress, icon: 'refresh-outline', run: () => { void remote.syncSource(page.id).catch(error => setMessage(String(error))); } },
+        { id: 'enabled', label: source?.enabled ? 'Disable server' : 'Enable server', run: () => run(() => remote.updateSource(page.id, { enabled: !source?.enabled })) },
+        { id: 'sync', label: progress ? 'Syncing…' : 'Sync library', disabled: !!progress || !source?.enabled, icon: 'refresh-outline', run: () => { void remote.syncSource(page.id).catch(error => setMessage(String(error))); } },
         { id: 'remove', label: 'Remove source', run: () => { setMessage(''); setPage({ kind: 'remove', source: 'server', id: page.id }); } },
       ];
     }
@@ -94,7 +99,7 @@ export function TvSourceSetup({ close, next }: { close: () => void; next: () => 
         sub: !folder.available ? 'Storage unavailable · library kept' : library.isScanning && library.scanProgress.folderName === folder.display_name ? `Scanning · ${library.scanProgress.processed} / ${library.scanProgress.total}` : folder.scan_error || (folder.last_scanned_at ? `${folder.track_count} tracks · Ready` : 'Waiting to scan'),
         run: () => { setEntry(undefined); setPage({ kind: 'detail', source: 'local', id: folder.id }); } })),
       ...remote.sources.map(source => ({ id: `server:${source.id}`, label: source.name, icon: 'server-outline' as const,
-        sub: `${source.type === 'jellyfin' ? 'Jellyfin' : 'Subsonic'} · ${remote.progressById[source.id] ? `Syncing · ${remote.progressById[source.id]?.current} tracks` : source.last_error || (source.last_status === 'ok' ? 'Connected' : 'Waiting to sync')}`,
+        sub: onboardingServerStatus(source, remote.progressById[source.id] ?? null).text,
         run: () => { setEntry(undefined); setPage({ kind: 'detail', source: 'server', id: source.id }); } })),
       { id: 'add', label: 'Add another source', icon: 'add-outline', run: () => { setEntry('local'); setPage({ kind: 'add' }); } },
     ];

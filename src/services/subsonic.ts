@@ -3,6 +3,7 @@
 // the ArrayBuffer stream/cover fetchers are dropped (ExoPlayer + expo-image fetch
 // the URLs directly), and a sync `buildSubsonicCoverArtUrl` is added.
 
+import { fetchRemote } from '@/services/remoteTransport';
 import { md5Hex, randomSaltHex } from '@/lib/hash';
 import type {
   RemoteCatalogTrack,
@@ -244,7 +245,7 @@ async function requestSubsonicJson(
     if (options.signal?.aborted) throw new Error('Remote request was cancelled.');
     const merged = mergeAbortSignals(options.signal, timeoutMs);
     try {
-      const response = await fetch(url, { method: 'GET', signal: merged.signal });
+      const response = await fetchRemote(url, { method: 'GET', signal: merged.signal });
       if (!response.ok) {
         throw new Error(`Subsonic request failed (${response.status})`);
       }

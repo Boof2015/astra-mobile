@@ -121,8 +121,8 @@ class CatalogMigrationTest {
       """.trimIndent())
       close()
     }
-    val database = helper.runMigrationsAndValidate(TEST_DATABASE, 5, true, CATALOG_MIGRATION_4_5)
-    database.query("SELECT title, codec, added_at, metadata_reader_version, codec_profile, is_atmos_joc FROM active_tracks").use {
+    val database = helper.runMigrationsAndValidate(TEST_DATABASE, 6, true, CATALOG_MIGRATION_4_5, CATALOG_MIGRATION_5_6)
+    database.query("SELECT title, codec, added_at, metadata_reader_version, codec_profile, is_atmos_joc, availability_reason FROM active_tracks").use {
       assertTrue(it.moveToFirst())
       assertEquals("Song", it.getString(0))
       assertEquals("eac3", it.getString(1))
@@ -130,6 +130,7 @@ class CatalogMigrationTest {
       assertEquals(2, it.getInt(3))
       assertTrue(it.isNull(4))
       assertTrue(it.isNull(5))
+      assertTrue(it.isNull(6))
     }
   }
 

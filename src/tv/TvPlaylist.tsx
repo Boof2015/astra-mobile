@@ -40,18 +40,10 @@ export function TvPlaylist({ playlist: initial, nav, actions, setEntry }: Detail
   useEffect(() => () => { reorderSession.current?.dispose(); reorderSession.current = null; }, []);
   const read = useCallback(async (cursor: string | null) => {
     const offset = Number(cursor ?? 0);
-    if (id != null) {
-      const page = await AstraLibraryData.getPlaylistEntries<PlaylistTrackEntry>(id, offset, 120);
-      return { ...page, nextCursor: page.nextOffset == null ? null : String(page.nextOffset) };
-    }
-    // The existing getFavoriteTracks API caps at 500. Page the full path list so
-    // TV never silently truncates Favorites or loses unavailable entries.
-    const paths = await AstraLibraryData.getFavoritePaths();
-    const items = await Promise.all(paths.slice(offset, offset + 120).map(async (path, i): Promise<PlaylistTrackEntry> => ({
-      id: offset + i, track_path: path, position: offset + i, added_at: 0, missing: false,
-      fallback_title: null, fallback_artist: null, fallback_album: null, track: await AstraLibraryData.getTrack<DbTrack>(path),
-    })));
-    return { items, totalCount: paths.length, nextCursor: offset + items.length < paths.length ? String(offset + items.length) : null };
+    const page = id == null
+      ? await AstraLibraryData.getFavoriteEntries<PlaylistTrackEntry>(offset, 120)
+      : await AstraLibraryData.getPlaylistEntries<PlaylistTrackEntry>(id, offset, 120);
+    return { ...page, nextCursor: page.nextOffset == null ? null : String(page.nextOffset) };
   }, [id]);
   const page = useTvPage(read, keyOf, revision);
   const rows = reorder?.items ?? page.items;

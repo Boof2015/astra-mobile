@@ -15,7 +15,7 @@ class RemoteUserStateSyncTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repository = AstraLibraryRepository.get(context)
     suspend fun source(type: String): Long =
-      (repository.createRemoteSource(type, "Refresh fixture", "https://fixture.invalid", "", false)
+      (repository.createRemoteSource(type, "Refresh fixture", "https://fixture.invalid", "", true)
         .getValue("id") as Number).toLong()
     val jellyfin = source("jellyfin")
     val subsonic = source("subsonic")
@@ -74,6 +74,12 @@ class RemoteUserStateSyncTest {
       assertFalse(dao.isFavorite(newPath))
       assertTrue(dao.isFavorite(jellyfinPath))
       assertEquals(listOf(savedPath), dao.getPlaylistTracks(localPlaylist).map { it.trackPath })
+
+      repository.setFavorite(savedPath, true)
+      publish("subsonic", subsonic, listOf(newPath))
+      repository.replaceRemoteUserState(subsonic, "subsonic", emptyList(), null)
+      assertTrue("Missing songs cannot report their server star", dao.isFavorite(savedPath))
+      assertFalse(dao.isFavorite(newPath))
     } finally {
       repository.deletePlaylist(localPlaylist)
       repository.deleteRemoteSource(subsonic, purgeCatalog = true)

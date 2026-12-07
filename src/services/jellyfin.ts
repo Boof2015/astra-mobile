@@ -4,6 +4,7 @@
 // URLs directly). Stream/transcode/cover URLs already embed `api_key`, so they are
 // self-contained — no per-track auth headers needed at playback time.
 
+import { fetchRemote } from '@/services/remoteTransport';
 import { sha1Hex } from '@/lib/hash';
 import { hasAtmosMetadata } from '@/audio/atmos';
 import type {
@@ -230,7 +231,7 @@ async function requestJellyfinJson(
     if (options.signal?.aborted) throw new Error('Remote request was cancelled.');
     const merged = mergeAbortSignals(options.signal, timeoutMs);
     try {
-      const response = await fetch(url, {
+      const response = await fetchRemote(url, {
         method: 'GET',
         signal: merged.signal,
         headers: {
@@ -282,7 +283,7 @@ export async function authenticateJellyfin(
     if (options.signal?.aborted) throw new Error('Remote request was cancelled.');
     const merged = mergeAbortSignals(options.signal, timeoutMs);
     try {
-      const response = await fetch(url, {
+      const response = await fetchRemote(url, {
         method: 'POST',
         signal: merged.signal,
         headers: {
@@ -315,6 +316,15 @@ export async function authenticateJellyfin(
   }
 
   throw lastError instanceof Error ? lastError : new Error('Jellyfin authentication failed.');
+}
+
+export async function checkJellyfinSession(
+  config: RemoteConnectionConfig,
+  auth: JellyfinAuthContext,
+  signal: AbortSignal,
+): Promise<void> {
+  const user = await requestJellyfinJson(config, auth, '/Users/Me', {}, { signal, retries: 0 });
+  if (user.Id !== auth.userId) throw new Error('Could not verify the Jellyfin user.');
 }
 
 export async function testJellyfinConnection(

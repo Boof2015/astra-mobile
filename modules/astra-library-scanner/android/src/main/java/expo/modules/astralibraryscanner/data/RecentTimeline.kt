@@ -14,9 +14,10 @@ data class RecentPlayRecord(
 data class RecentTrackSummary(
   val path: String, val title: String, val artist: String,
   val artworkHash: String?, val artworkSourceId: String?, val sourceType: String, val sourceId: Long?,
-  val codec: String?, val codecProfile: String?, val isAtmosJoc: Int?,
+  val codec: String?, val codecProfile: String?, val isAtmosJoc: Int?, val availabilityReason: String? = null,
 ) {
   fun toBridgeMap(): Map<String, Any?> = mapOf(
+    "availability_reason" to availabilityReason,
     "path" to path, "title" to title, "artist" to artist, "artwork_hash" to artworkHash,
     "artwork_source_id" to artworkSourceId, "source_type" to sourceType, "source_id" to sourceId?.toDouble(),
     "codec" to codec, "codec_profile" to codecProfile, "is_atmos_joc" to isAtmosJoc,
@@ -64,12 +65,15 @@ internal object RecentTimeline {
       generation
     }
     val tracks = catalog.getRecentTrackSummaries(entries.map { it.second.path }.distinct())
-      .associate { it.path to it.toBridgeMap() }
+      .associateBy { it.path }
     return mapOf(
       "generation" to generation, "nextCursor" to next,
       "items" to entries.map { (kind, play) ->
+        val retained = tracks[play.path]
+        val playable = retained?.takeIf { it.availabilityReason.isBrowsable() }
         mapOf("kind" to kind, "id" to play.id, "path" to play.path, "playedAt" to play.playedAt.toDouble(),
-          "title" to play.title, "artist" to play.artist, "track" to tracks[play.path])
+          "title" to (play.title ?: retained?.title), "artist" to (play.artist ?: retained?.artist),
+          "availability_reason" to retained?.availabilityReason, "track" to playable?.toBridgeMap())
       },
     )
   }

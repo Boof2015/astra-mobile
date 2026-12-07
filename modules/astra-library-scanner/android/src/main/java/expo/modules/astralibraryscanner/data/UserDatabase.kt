@@ -22,6 +22,8 @@ data class RemotePlaylistSyncPlan(
   val entries: List<PlaylistTrackEntity>,
 )
 
+private const val VISIBLE_PLAYLIST = "(remote_source_id IS NULL OR remote_source_id IN (SELECT id FROM remote_sources WHERE enabled = 1))"
+
 @Dao
 interface UserDao {
   @Query("SELECT * FROM settings WHERE key IN (:keys)")
@@ -133,6 +135,9 @@ interface UserDao {
   @Query("SELECT * FROM playlists ORDER BY COALESCE(last_played_at, 0) DESC, updated_at DESC, id")
   suspend fun getPlaylists(): List<PlaylistEntity>
 
+  @Query("SELECT * FROM playlists WHERE " + VISIBLE_PLAYLIST + " ORDER BY COALESCE(last_played_at, 0) DESC, updated_at DESC, id")
+  suspend fun getVisiblePlaylists(): List<PlaylistEntity>
+
   @Query("SELECT * FROM playlists WHERE id = :id")
   suspend fun getPlaylist(id: Long): PlaylistEntity?
 
@@ -211,8 +216,26 @@ interface UserDao {
   @Query("DELETE FROM favorites WHERE track_path = :path")
   suspend fun deleteFavorite(path: String)
 
+  @Query("SELECT track_path FROM favorites WHERE track_path LIKE :prefix || '%'")
+  suspend fun getSourceFavoritePaths(prefix: String): List<String>
+
+  @Query("DELETE FROM favorites WHERE track_path IN (:paths)")
+  suspend fun deleteFavoritePaths(paths: List<String>)
+
   @Query("DELETE FROM favorites WHERE track_path LIKE :prefix || '%'")
   suspend fun deleteFavoritesByPrefix(prefix: String)
+
+  @Query("DELETE FROM listening_sessions WHERE track_path LIKE :prefix || '%'")
+  suspend fun deleteListeningSessionsByPrefix(prefix: String)
+
+  @Query("DELETE FROM playback_history WHERE track_path LIKE :prefix || '%'")
+  suspend fun deleteHistoryByPrefix(prefix: String)
+
+  @Query("SELECT DISTINCT playlist_id FROM playlist_tracks WHERE track_path LIKE :prefix || '%'")
+  suspend fun playlistsContainingPrefix(prefix: String): List<Long>
+
+  @Query("DELETE FROM playlist_tracks WHERE track_path LIKE :prefix || '%'")
+  suspend fun deletePlaylistEntriesByPrefix(prefix: String)
 
   @Query("DELETE FROM playlists WHERE remote_source_id = :sourceId")
   suspend fun deleteRemotePlaylists(sourceId: Long)
@@ -279,13 +302,13 @@ interface UserDao {
   @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE track_path = :path)")
   suspend fun isFavorite(path: String): Boolean
 
-  @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE, id LIMIT :limit OFFSET :offset")
+  @Query("SELECT * FROM playlists WHERE " + VISIBLE_PLAYLIST + " ORDER BY name COLLATE NOCASE, id LIMIT :limit OFFSET :offset")
   suspend fun getPlaylistPage(offset: Long, limit: Int): List<PlaylistEntity>
 
-  @Query("SELECT COUNT(*) FROM playlists")
+  @Query("SELECT COUNT(*) FROM playlists WHERE " + VISIBLE_PLAYLIST)
   suspend fun countPlaylists(): Long
 
-  @Query("SELECT * FROM playlists WHERE name LIKE :pattern ESCAPE '\\' ORDER BY name COLLATE NOCASE, id LIMIT :limit")
+  @Query("SELECT * FROM playlists WHERE " + VISIBLE_PLAYLIST + " AND name LIKE :pattern ESCAPE '\\' ORDER BY name COLLATE NOCASE, id LIMIT :limit")
   suspend fun searchPlaylistPage(pattern: String, limit: Int): List<PlaylistEntity>
 
   @Query("SELECT * FROM playback_history WHERE track_path = :path")
@@ -861,13 +884,19 @@ interface UserDao {
   suspend fun replaceRemoteUserState(
     sourceId: Long,
     favoritePrefix: String,
+    missingPaths: Set<String>,
     favorites: List<FavoriteEntity>?,
     playlists: List<RemotePlaylistSyncPlan>?,
   ) {
     // Only a complete snapshot, including an empty one, can replace an import.
     if (favorites != null) {
-      deleteFavoritesByPrefix(favoritePrefix)
-      if (favorites.isNotEmpty()) putFavorites(favorites)
+      val existing = getSourceFavoritePaths(favoritePrefix).toHashSet()
+      val incoming = favorites.mapTo(hashSetOf(), FavoriteEntity::trackPath)
+      // A server can no longer report the star on a deleted song.
+      val unstarred = existing.filter { it !in incoming && it !in missingPaths }
+      for (batch in unstarred.chunked(400)) deleteFavoritePaths(batch)
+      val added = favorites.filter { it.trackPath !in existing }
+      if (added.isNotEmpty()) putFavorites(added)
     }
     if (playlists == null) return
 

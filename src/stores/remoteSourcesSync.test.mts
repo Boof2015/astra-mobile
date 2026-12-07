@@ -39,7 +39,7 @@ function deferred<T>() {
 }
 const items = (id: string) => Response.json({ Items: [{ Id: id }], TotalRecordCount: 1 });
 function setup(t: TestContext, type = 'jellyfin') {
-  const source = { id: 1, type, name: 'Fixture', base_url: 'https://fixture.invalid', username: 'old', enabled: true };
+  const source = { id: 1, type, name: 'Fixture', base_url: 'https://fixture.invalid', username: 'old', enabled: true, last_status: 'unknown' };
   let row: typeof source | null = source;
   let catalog = ['saved'];
   let staged = 0;
@@ -55,7 +55,7 @@ function setup(t: TestContext, type = 'jellyfin') {
       if (row) Object.assign(row, Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)));
     },
     deleteRemoteSource: async () => { row = null; catalog = []; },
-    setRemoteSourceStatus: async (_id: number, status: string) => { statuses.push(status); },
+    setRemoteSourceStatus: async (_id: number, status: string) => { statuses.push(status); if (row) row.last_status = status; },
     beginRemoteSync: async () => { generations.set(++staged, []); return staged; },
     appendRemoteTracks: async (id: number, rows: { source_track_id: string }[]) => {
       generations.get(id)!.push(...rows.map(track => track.source_track_id));
@@ -179,4 +179,43 @@ test('a late Subsonic playlist response cannot restore personal state after remo
   assert.deepEqual(f.personal, []);
   assert.deepEqual(f.statuses, []);
   assert.deepEqual(f.catalog, []);
+});
+
+for (const type of ['subsonic', 'jellyfin']) {
+  test(`${type} recovers after an outage when the next catalog read still fails`, async t => {
+    const f = setup(t, type);
+    const offline = () => new Response(null, { status: 503 });
+    f.responses.push(offline(), offline());
+    const first = f.syncSource(1);
+    f.reply.resolve(offline());
+    await first;
+    assert.deepEqual(f.statuses, ['offline']);
+    f.responses.push(type === 'jellyfin' ? Response.json({ Id: 'old' })
+      : Response.json({ 'subsonic-response': { status: 'ok' } }), offline(), offline());
+    await f.syncSource(1);
+    assert.deepEqual(f.statuses, ['offline', 'reachable', 'error']);
+    assert.deepEqual(f.catalog, ['saved']);
+    assert.equal(f.generations.size, 0);
+  });
+}
+
+test('removal defaults to keep and requires reviewing a changed count', async t => {
+  const f = setup(t);
+  let removed: boolean | undefined;
+  db.countRemoteSourceTracks = async () => 2;
+  db.deleteRemoteSource = async (_id: number, purge: boolean) => { removed = purge; };
+  await assert.rejects(f.deleteSource(1, true, 1), /count changed/);
+  assert.equal(removed, undefined);
+  await f.deleteSource(1);
+  assert.equal(removed, false);
+});
+
+test('a catalog-only service error leaves a reachable server online', async t => {
+  const f = setup(t);
+  f.responses.push(new Response(null, { status: 503 }), Response.json({ Id: 'old' }));
+  const sync = f.syncSource(1);
+  f.reply.resolve(new Response(null, { status: 503 }));
+  await sync;
+  assert.deepEqual(f.statuses, ['error']);
+  assert.deepEqual(f.catalog, ['saved']);
 });

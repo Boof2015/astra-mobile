@@ -5,7 +5,7 @@
 
 export type RemoteSourceType = 'subsonic' | 'jellyfin';
 
-export type RemoteSourceStatus = 'unknown' | 'ok' | 'error' | 'disabled' | 'syncing';
+export type RemoteSourceStatus = 'unknown' | 'reachable' | 'offline' | 'ok' | 'error' | 'disabled' | 'syncing';
 
 /** Credentials needed to talk to a server. */
 export interface RemoteConnectionConfig {

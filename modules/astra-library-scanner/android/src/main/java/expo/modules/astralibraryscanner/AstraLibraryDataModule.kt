@@ -268,6 +268,10 @@ class AstraLibraryDataModule : Module() {
       repositoryCall { setRemoteSourceStatus(sourceId.toLong(), status, error) }
     }
 
+    AsyncFunction("countRemoteSourceTracks") Coroutine { sourceId: Double ->
+      repositoryCall { countRemoteSourceTracks(sourceId.toLong()).toDouble() }
+    }
+
     AsyncFunction("deleteRemoteSource") Coroutine { sourceId: Double, purgeCatalog: Boolean ->
       repositoryCall { deleteRemoteSource(sourceId.toLong(), purgeCatalog) }
     }

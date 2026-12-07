@@ -12,6 +12,7 @@ export function statusLine(source: RemoteSourceRow, progress: RemoteSyncProgress
     const pct = progress.total > 0 ? ` ${progress.current}/${progress.total}` : '';
     return { text: `Syncing… ${progress.phase}${pct}`, tone: 'normal' };
   }
+  if (source.last_status === 'offline') return { text: 'Server offline · Library kept', tone: 'error' };
   if (source.last_status === 'error') {
     return { text: source.last_error ?? 'Sync failed', tone: 'error' };
   }
@@ -30,6 +31,8 @@ export function onboardingServerStatus(
   progress: RemoteSyncProgress | null
 ): SourceStatus & { state: ServerRowState } {
   const kind = source.type === 'jellyfin' ? 'Jellyfin' : 'Subsonic';
+  if (!source.enabled) return { text: `${kind} · Disabled`, tone: 'normal', state: 'waiting' };
+  if (!progress && source.last_status === 'offline') return { text: `${kind} · Server offline`, tone: 'error', state: 'error' };
   if (progress) {
     const detail =
       progress.phase === 'connecting'

@@ -1,3 +1,4 @@
+import { availabilityLabel } from '@/components/sources/sourceAvailability';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -115,7 +116,7 @@ export default function RecentlyPlayedScreen() {
                 <Ionicons name="musical-note-outline" size={22} color={colors.textTertiary} />
                 <View style={styles.unavailableMeta}>
                   <Text numberOfLines={1} color={colors.textSecondary}>{entry.title || 'Unavailable track'}</Text>
-                  <Text variant="caption">{[entry.artist, 'Unavailable', count > 1 && `${count} plays`].filter(Boolean).join(' · ')}</Text>
+                  <Text variant="caption">{[entry.artist, availabilityLabel(entry.availability_reason) ?? 'Unavailable', count > 1 && `${count} plays`].filter(Boolean).join(' · ')}</Text>
                 </View>
                 <Text variant="caption">{time}</Text>
               </View>

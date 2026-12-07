@@ -3,7 +3,10 @@
 
 export type TrackSourceType = 'local' | 'subsonic' | 'jellyfin';
 
+export type TrackAvailabilityReason = 'source_offline' | 'missing_upstream' | 'source_disabled' | 'source_removed';
+
 export interface DbTrack {
+  availability_reason?: TrackAvailabilityReason | null;
   id: number;
   path: string; // SAF/TV content:// URI (local), or subsonic://|jellyfin:// identity URI (remote)
   folder_id: number | null; // NULL for remote tracks (no SAF folder)
@@ -64,7 +67,7 @@ export interface DbTrack {
 
 export type RecentTrackSummary = Pick<DbTrack,
   'path' | 'title' | 'artist' | 'artwork_hash' | 'artwork_source_id' | 'source_type' | 'source_id' |
-  'codec' | 'codec_profile' | 'is_atmos_joc'
+  'codec' | 'codec_profile' | 'is_atmos_joc' | 'availability_reason'
 >;
 
 export interface LibraryFolder {

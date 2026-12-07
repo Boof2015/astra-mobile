@@ -74,7 +74,8 @@ export function TrackRow(props: TrackRowProps) {
   const [failedArtKey, setFailedArtKey] = useState<string | null>(null);
 
   const thumbUri = failedArtKey !== artKey ? trackArtworkThumbSource(track) : null;
-  const secondaryText = subtitle ?? (showArtist ? track.artist : null);
+  const secondaryText = [subtitle ?? (showArtist ? track.artist : null),
+    track.availability_reason === 'source_offline' ? 'Server offline' : null].filter(Boolean).join(' · ');
   // Both children can render nothing; an empty row would still cost `meta`'s gap
   // plus the badges' own margin as dead space under the secondary line.
   const isRemote = !!track.source_type && track.source_type !== 'local';

@@ -32,6 +32,7 @@ export interface PlaylistTrackEntry {
   position: number;
   added_at: number;
   missing: boolean;
+  availability_reason?: DbTrack['availability_reason'];
   fallback_title: string | null;
   fallback_artist: string | null;
   fallback_album: string | null;

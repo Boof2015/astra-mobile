@@ -15,6 +15,7 @@ import {
   useScreenHeader,
 } from '@/components/ScreenHeader';
 import { Text } from '@/components/Text';
+import { RemoveSourceSheet } from '@/components/sources/RemoveSourceSheet';
 import { showAppDialog } from '@/components/dialogs/AppDialog';
 import { ActionSheet, type ActionSheetItem } from '@/components/sheets/ActionSheet';
 import {
@@ -37,35 +38,33 @@ export default function SourcesScreen() {
   const progressById = useRemoteSourcesStore((s) => s.progressById);
   const syncSource = useRemoteSourcesStore((s) => s.syncSource);
   const syncAll = useRemoteSourcesStore((s) => s.syncAll);
-  const deleteSource = useRemoteSourcesStore((s) => s.deleteSource);
+  const updateSource = useRemoteSourcesStore((s) => s.updateSource);
 
   const [actionFor, setActionFor] = useState<RemoteSourceRow | null>(null);
 
-  const confirmRemove = (source: RemoteSourceRow) => {
-    showAppDialog({
-      title: `Remove ${source.name}?`,
-      message: 'This removes the server and all of its tracks from your library. Favorites and playlist entries are kept but will show as missing.',
-      actions: [
-        { label: 'Cancel', role: 'cancel' },
-        {
-          label: 'Remove',
-          role: 'destructive',
-          onPress: () => void deleteSource(source.id, true),
-        },
-      ],
-    });
-  };
+  const [removeFor, setRemoveFor] = useState<RemoteSourceRow | null>(null);
 
   const actionItems: ActionSheetItem[] = actionFor
     ? [
         {
           key: 'sync',
           label: 'Sync now',
+          disabled: !actionFor.enabled,
           icon: 'sync',
           onPress: () => {
             const id = actionFor.id;
             setActionFor(null);
             void syncSource(id);
+          },
+        },
+        {
+          key: 'enabled',
+          label: actionFor.enabled ? 'Disable server' : 'Enable server',
+          icon: 'power-outline',
+          onPress: () => {
+            setActionFor(null);
+            void updateSource(actionFor.id, { enabled: !actionFor.enabled }).catch(error =>
+              showAppDialog({ title: 'Could not update server', message: String(error) }));
           },
         },
         {
@@ -86,7 +85,7 @@ export default function SourcesScreen() {
           onPress: () => {
             const source = actionFor;
             setActionFor(null);
-            confirmRemove(source);
+            setRemoveFor(source);
           },
         },
       ]
@@ -187,6 +186,7 @@ export default function SourcesScreen() {
         }
       />
 
+      {removeFor && <RemoveSourceSheet source={removeFor} close={() => setRemoveFor(null)} />}
       <ActionSheet
         visible={actionFor !== null}
         title={actionFor?.name}

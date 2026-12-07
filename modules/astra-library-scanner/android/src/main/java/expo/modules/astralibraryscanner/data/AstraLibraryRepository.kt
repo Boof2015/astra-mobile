@@ -253,15 +253,7 @@ class AstraLibraryRepository private constructor(
         dao.migrateSectionLabels(COLLATION_VERSION, System.currentTimeMillis())
       }
       dao.discardAbandonedGenerations()
-      if (existingMeta != null && existingMeta.resolveVersion < CURRENT_RESOLVE_VERSION) {
-        val models = withContext(Dispatchers.Default) {
-          CatalogReadModelBuilder.build(
-            dao.getActiveTrackEntitiesExcludingSource(""), dao.getRevision() + 1,
-            userOpen.userDao().getFolders().associateBy(FolderEntity::id),
-          )
-        }
-        dao.publishResolve(models, System.currentTimeMillis())
-      }
+      reconcileRemoteSources(existingMeta != null && existingMeta.resolveVersion < CURRENT_RESOLVE_VERSION)
       backfillFavoriteMetadata(userOpen, dao)
       reconcileUserFacts()
 
@@ -344,6 +336,7 @@ class AstraLibraryRepository private constructor(
             forceOpen(replacement)
             snapshots.restore(replacement, snapshot)
             userDatabase = replacement
+            reconcileRemoteSources()
             backfillFavoriteMetadata(replacement, requireCatalog().catalogDao())
             reconcileUserFacts()
             refreshReadyStatus()
@@ -1653,15 +1646,15 @@ class AstraLibraryRepository private constructor(
     initialize()
     val dao = requireUser().userDao()
     val row = dao.getRemoteSource(sourceId) ?: return
-    dao.putRemoteSource(
-      row.copy(
-        name = fields["name"] as? String ?: row.name,
-        baseUrl = fields["base_url"] as? String ?: row.baseUrl,
-        username = fields["username"] as? String ?: row.username,
-        enabled = fields["enabled"] as? Boolean ?: row.enabled,
-        updatedAt = System.currentTimeMillis(),
-      ),
+    val updated = row.copy(
+      name = fields["name"] as? String ?: row.name,
+      baseUrl = fields["base_url"] as? String ?: row.baseUrl,
+      username = fields["username"] as? String ?: row.username,
+      enabled = fields["enabled"] as? Boolean ?: row.enabled,
+      updatedAt = System.currentTimeMillis(),
     )
+    dao.putRemoteSource(updated)
+    if (fields["enabled"] is Boolean) applyRemoteAccess(updated)
     flushSnapshot()
   }
 
@@ -1670,15 +1663,15 @@ class AstraLibraryRepository private constructor(
     val dao = requireUser().userDao()
     val row = dao.getRemoteSource(sourceId) ?: return
     val now = System.currentTimeMillis()
-    dao.putRemoteSource(
-      row.copy(
-        lastStatus = status,
-        lastError = error,
-        lastCheckedAt = now,
-        lastSyncAt = if (status == "ok") now else row.lastSyncAt,
-        updatedAt = now,
-      ),
+    val updated = row.copy(
+      lastStatus = status,
+      lastError = error,
+      lastCheckedAt = now,
+      lastSyncAt = if (status == "ok") now else row.lastSyncAt,
+      updatedAt = now,
     )
+    dao.putRemoteSource(updated)
+    applyRemoteAccess(updated)
     scheduleSnapshot()
   }
 
@@ -1686,12 +1679,109 @@ class AstraLibraryRepository private constructor(
     initialize()
     val userDao = requireUser().userDao()
     val source = userDao.getRemoteSource(sourceId) ?: return
-    if (purgeCatalog) removeCatalogSource("${source.type}:$sourceId")
-    userDao.deleteRemotePlaylists(sourceId)
-    userDao.deleteFavoritesByPrefix("${source.type}://$sourceId/track/")
-    userDao.deleteRemoteSource(sourceId)
+    val pending = source.copy(lastStatus = if (purgeCatalog) "removing_delete" else "removing_keep")
+    userDao.putRemoteSource(pending)
+    finishRemoteRemoval(pending)
     reconcileUserFacts()
     flushSnapshot()
+  }
+
+  private suspend fun reconcileRemoteSources(rebuildResolve: Boolean = false) {
+    val db = requireCatalog()
+    val dao = db.catalogDao()
+    val remoteSources = requireUser().userDao().getRemoteSources().associateBy { "${it.type}:${it.id}" }
+    // Source settings and the rebuildable catalog live in separate databases.
+    // Replay an interrupted removal and apply settings saved before this migration.
+    for (source in remoteSources.values) {
+      if (source.lastStatus in setOf("removing_keep", "removing_delete")) finishRemoteRemoval(source)
+    }
+    val folders = requireUser().userDao().getFolders().associateBy(FolderEntity::id)
+    catalogWriterMutex.withLock {
+      db.withTransaction {
+        var visibilityChanged = false
+        for (row in dao.getSources().filter { it.sourceType != "local" }) {
+          val state = remoteSources[row.sourceKey]?.catalogAccessState() ?: "removed"
+          if (row.accessState != state) {
+            dao.putSource(row.copy(accessState = state))
+            visibilityChanged = true
+          }
+        }
+        if (visibilityChanged || rebuildResolve) {
+          publishVisibleCatalog(dao, folders)
+        }
+      }
+    }
+  }
+
+  private fun RemoteSourceEntity.catalogAccessState() = when {
+    lastStatus.startsWith("removing_") -> "removed"
+    !enabled -> "disabled"
+    lastStatus == "offline" -> "offline"
+    else -> "enabled"
+  }
+
+  private suspend fun applyRemoteAccess(source: RemoteSourceEntity) {
+    catalogWriterMutex.withLock {
+      val db = requireCatalog()
+      val dao = db.catalogDao()
+      val row = dao.getSource("${source.type}:${source.id}") ?: return
+      val state = source.catalogAccessState()
+      if (row.accessState == state) return
+      val folders = requireUser().userDao().getFolders().associateBy(FolderEntity::id)
+      val revision = db.withTransaction {
+        dao.putSource(row.copy(accessState = state))
+        publishVisibleCatalog(dao, folders)
+      }
+      refreshReadyStatus()
+      for (listener in catalogListeners) listener(revision)
+    }
+  }
+
+  private suspend fun publishVisibleCatalog(dao: CatalogDao, folders: Map<Long, FolderEntity>): Long {
+    val tracks = dao.getActiveTrackEntitiesExcludingSource("")
+    val revision = dao.getRevision() + 1
+    val models = withContext(Dispatchers.Default) { CatalogReadModelBuilder.build(tracks, revision, folders) }
+    return dao.publishResolve(models, System.currentTimeMillis())
+  }
+
+  suspend fun countRemoteSourceTracks(sourceId: Long): Long {
+    initialize()
+    val source = requireUser().userDao().getRemoteSource(sourceId) ?: return 0
+    return requireCatalog().catalogDao().countSourceTracks("${source.type}:$sourceId")
+  }
+
+  private suspend fun finishRemoteRemoval(source: RemoteSourceEntity) {
+    val purge = source.lastStatus == "removing_delete"
+    val prefix = "${source.type}://${source.id}/track/"
+    if (purge) {
+      removeCatalogSource("${source.type}:${source.id}")
+      val db = requireCatalog()
+      db.withTransaction {
+        db.catalogDao().deleteSourceWaveforms(prefix)
+        db.catalogDao().deleteSourceLyrics(prefix)
+      }
+    } else {
+      applyRemoteAccess(source)
+    }
+    val user = requireUser()
+    val dao = user.userDao()
+    user.withTransaction {
+      dao.deleteRemotePlaylists(source.id)
+      if (purge) {
+        dao.deleteFavoritesByPrefix(prefix)
+        val affectedPlaylists = dao.playlistsContainingPrefix(prefix)
+        dao.deletePlaylistEntriesByPrefix(prefix)
+        for (id in affectedPlaylists) {
+          dao.getPlaylistTracks(id).forEachIndexed { position, entry ->
+            if (entry.position != position) dao.updatePlaylistTrackPosition(entry.id, position)
+          }
+          dao.touchPlaylist(id, System.currentTimeMillis())
+        }
+        dao.deleteHistoryByPrefix(prefix)
+        dao.deleteListeningSessionsByPrefix(prefix)
+      }
+      dao.deleteRemoteSource(source.id)
+    }
   }
 
   suspend fun replaceRemoteUserState(
@@ -1742,6 +1832,8 @@ class AstraLibraryRepository private constructor(
     requireUser().userDao().replaceRemoteUserState(
       sourceId = sourceId,
       favoritePrefix = "$sourceType://$sourceId/track/",
+      missingPaths = if (favoritePaths == null) emptySet()
+        else requireCatalog().catalogDao().getMissingSourcePaths("$sourceType:$sourceId").toHashSet(),
       favorites = favoritePaths?.distinct()?.map { FavoriteEntity(it, now) },
       playlists = plans,
     )
@@ -1749,11 +1841,13 @@ class AstraLibraryRepository private constructor(
     scheduleSnapshot()
   }
 
-  suspend fun beginRemoteSync(sourceId: Long, sourceType: String): String =
-    catalogWriterMutex.withLock {
-      initialize()
+  suspend fun beginRemoteSync(sourceId: Long, sourceType: String): String {
+    initialize()
+    return catalogWriterMutex.withLock {
       val dao = requireCatalog().catalogDao()
       val sourceKey = "$sourceType:$sourceId"
+      val source = requireUser().userDao().getRemoteSource(sourceId)
+      require(source != null && source.type == sourceType && source.enabled) { "Remote source is unavailable" }
       val previous = dao.getSource(sourceKey)
       val generationId = UUID.randomUUID().toString()
       val syncId = UUID.randomUUID().toString()
@@ -1763,6 +1857,7 @@ class AstraLibraryRepository private constructor(
           sourceKey = sourceKey,
           sourceType = sourceType,
           sourceId = sourceId,
+          accessState = source.catalogAccessState(),
           updatedAt = now,
         ),
       )
@@ -1786,6 +1881,7 @@ class AstraLibraryRepository private constructor(
       )
       syncId
     }
+  }
 
   suspend fun appendRemoteTracks(syncId: String, rows: List<Map<String, Any?>>): Int =
     catalogWriterMutex.withLock {
@@ -1804,6 +1900,10 @@ class AstraLibraryRepository private constructor(
       val handle = remoteSyncs.remove(syncId) ?: error("Remote sync is not active")
       val dao = requireCatalog().catalogDao()
       try {
+        val missing = handle.existingByPath.values.filter { it.path !in handle.seenPaths }
+        for (batch in missing.chunked(400)) {
+          dao.putTracks(batch.map { it.copy(id = 0, generationId = handle.generationId, missingUpstream = true) })
+        }
         val prospective = dao.getProspectiveTracks(handle.sourceKey, handle.generationId)
         val nextRevision = dao.getRevision() + 1
         val readModels = withContext(Dispatchers.Default) {
@@ -1829,7 +1929,7 @@ class AstraLibraryRepository private constructor(
         for (listener in catalogListeners) listener(revision)
         mapOf(
           "tracksScanned" to handle.seenPaths.size,
-          "removed" to handle.existingByPath.keys.count { it !in handle.seenPaths },
+          "removed" to missing.count { !it.missingUpstream },
           "catalogRevision" to revision.toString(),
         )
       } catch (error: Throwable) {
@@ -1875,7 +1975,7 @@ class AstraLibraryRepository private constructor(
     initialize()
     val userDao = requireUser().userDao()
     val catalogDao = requireCatalog().catalogDao()
-    return userDao.getPlaylists().map { playlist ->
+    return userDao.getVisiblePlaylists().map { playlist ->
       if (playlist.kind == "dynamic") {
         val queries = runCatching { DynamicPlaylistCompiler.compile(playlist.dynamicRulesJson, 0, 1) }.getOrNull()
         val summary = queries?.let { catalogDao.runTrackTotalsQuery(it.summary) } ?: TrackTotals(0, 0.0)
@@ -2055,6 +2155,7 @@ class AstraLibraryRepository private constructor(
             "position" to offset + index,
             "added_at" to track.addedAt.toDouble(),
             "missing" to false,
+            "availability_reason" to track.availabilityReason,
             "fallback_title" to null,
             "fallback_artist" to null,
             "fallback_album" to null,
@@ -2066,21 +2167,22 @@ class AstraLibraryRepository private constructor(
       )
     }
     val entries = userDao.getPlaylistTrackPage(playlistId, limit, offset)
-    val tracks = catalogDao.getActiveTracks(entries.map(PlaylistTrackEntity::trackPath))
+    val tracks = catalogDao.getRetainedTracks(entries.map(PlaylistTrackEntity::trackPath))
       .associateBy(ActiveTrackView::path)
     val total = userDao.countPlaylistTracks(playlistId)
     return mapOf(
       "items" to entries.map { entry ->
-        val track = tracks[entry.trackPath]
+        val retained = tracks[entry.trackPath]
+        val track = retained?.takeIf { it.availabilityReason.isBrowsable() }
         mapOf(
           "id" to entry.id.toDouble(),
           "track_path" to entry.trackPath,
           "position" to entry.position,
           "added_at" to entry.addedAt.toDouble(),
-          "missing" to (track == null),
-          "fallback_title" to entry.fallbackTitle,
-          "fallback_artist" to entry.fallbackArtist,
-          "fallback_album" to entry.fallbackAlbum,
+          "missing" to (track == null), "availability_reason" to retained?.availabilityReason,
+          "fallback_title" to (entry.fallbackTitle?.takeIf(String::isNotBlank) ?: retained?.title),
+          "fallback_artist" to (entry.fallbackArtist?.takeIf(String::isNotBlank) ?: retained?.artist),
+          "fallback_album" to (entry.fallbackAlbum?.takeIf(String::isNotBlank) ?: retained?.album),
           "track" to track?.toBridgeMap(),
         )
       },
@@ -2096,15 +2198,18 @@ class AstraLibraryRepository private constructor(
       val dao = user.userDao()
       val start = offset.coerceAtLeast(0)
       val rows = dao.getFavoritePage(start.toLong(), requestedLimit.coerceIn(1, MAX_PAGE_SIZE))
-      val tracks = requireCatalog().catalogDao().getActiveTracks(rows.map { it.trackPath }).associateBy { it.path }
+      val tracks = requireCatalog().catalogDao().getRetainedTracks(rows.map { it.trackPath }).associateBy { it.path }
       val total = dao.countFavorites()
       mapOf(
         "items" to rows.mapIndexed { index, row ->
-          val track = tracks[row.trackPath]
+          val retained = tracks[row.trackPath]
+          val track = retained?.takeIf { it.availabilityReason.isBrowsable() }
           mapOf(
             "id" to (start + index).toDouble(), "track_path" to row.trackPath, "position" to start + index,
-            "added_at" to row.addedAt.toDouble(), "missing" to (track == null),
-            "fallback_title" to row.title, "fallback_artist" to row.artist, "fallback_album" to row.album,
+            "added_at" to row.addedAt.toDouble(), "missing" to (track == null), "availability_reason" to retained?.availabilityReason,
+            "fallback_title" to (row.title?.takeIf(String::isNotBlank) ?: retained?.title),
+            "fallback_artist" to (row.artist?.takeIf(String::isNotBlank) ?: retained?.artist),
+            "fallback_album" to (row.album?.takeIf(String::isNotBlank) ?: retained?.album),
             "track" to track?.toBridgeMap(),
           )
         },
@@ -3733,7 +3838,7 @@ class AstraLibraryRepository private constructor(
   private fun buildCatalogDatabase(): AstraCatalogDatabase =
     Room.databaseBuilder(applicationContext, AstraCatalogDatabase::class.java, CATALOG_DB_NAME)
       .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-      .addMigrations(CATALOG_MIGRATION_1_2, CATALOG_MIGRATION_2_3, CATALOG_MIGRATION_3_4, CATALOG_MIGRATION_4_5)
+      .addMigrations(CATALOG_MIGRATION_1_2, CATALOG_MIGRATION_2_3, CATALOG_MIGRATION_3_4, CATALOG_MIGRATION_4_5, CATALOG_MIGRATION_5_6)
       .fallbackToDestructiveMigration(true)
       .build()
 

@@ -78,6 +78,18 @@ interface CatalogDao {
   @Query("SELECT * FROM catalog_sources WHERE source_key = :sourceKey")
   suspend fun getSource(sourceKey: String): CatalogSourceEntity?
 
+  @Query(RETAINED_TRACKS + " WHERE t.path IN (:paths)")
+  suspend fun getRetainedTracks(paths: List<String>): List<ActiveTrackView>
+
+  @Query("""
+    SELECT t.path FROM tracks t JOIN catalog_sources s ON s.source_key = t.source_key
+    WHERE t.generation_id = s.active_generation_id AND t.source_key = :sourceKey AND t.missing_upstream = 1
+  """)
+  suspend fun getMissingSourcePaths(sourceKey: String): List<String>
+
+  @Query("SELECT COUNT(*) FROM tracks t JOIN catalog_sources s ON s.source_key = t.source_key AND s.active_generation_id = t.generation_id WHERE s.source_key = :sourceKey")
+  suspend fun countSourceTracks(sourceKey: String): Long
+
   @Query("SELECT COUNT(*) FROM active_tracks WHERE folder_id = :folderId AND metadata_reader_version < :version")
   suspend fun countStaleMetadata(folderId: Long, version: Int): Long
 
@@ -184,8 +196,9 @@ interface CatalogDao {
       SELECT t.*
       FROM tracks t
       INNER JOIN catalog_sources s ON s.source_key = t.source_key
-      WHERE (t.source_key = :sourceKey AND t.generation_id = :pendingGenerationId)
-         OR (t.source_key <> :sourceKey AND t.generation_id = s.active_generation_id)
+      WHERE """ + VISIBLE_TRACK + """ AND (
+           (t.source_key = :sourceKey AND t.generation_id = :pendingGenerationId)
+        OR (t.source_key <> :sourceKey AND t.generation_id = s.active_generation_id))
     """,
   )
   suspend fun getProspectiveTracks(
@@ -198,7 +211,7 @@ interface CatalogDao {
       SELECT t.*
       FROM tracks t
       INNER JOIN catalog_sources s ON s.source_key = t.source_key
-      WHERE t.source_key <> :excludedSourceKey
+      WHERE """ + VISIBLE_TRACK + """ AND t.source_key <> :excludedSourceKey
         AND t.generation_id = s.active_generation_id
     """,
   )
@@ -257,8 +270,9 @@ interface CatalogDao {
 
   @Query("""
     SELECT path, title, artist, artwork_hash AS artworkHash, artwork_source_id AS artworkSourceId,
-      source_type AS sourceType, source_id AS sourceId, codec, codec_profile AS codecProfile, is_atmos_joc AS isAtmosJoc
-    FROM active_tracks WHERE path IN (:paths)
+      source_type AS sourceType, source_id AS sourceId, codec, codec_profile AS codecProfile, is_atmos_joc AS isAtmosJoc,
+      availability_reason AS availabilityReason
+    FROM (""" + RETAINED_TRACKS + """) WHERE path IN (:paths)
   """)
   suspend fun getRecentTrackSummaries(paths: List<String>): List<RecentTrackSummary>
 
@@ -1614,6 +1628,12 @@ interface CatalogDao {
   @Query("DELETE FROM track_user_facts")
   suspend fun clearTrackUserFacts()
 
+  @Query("DELETE FROM waveform_peaks WHERE track_path LIKE :prefix || '%'")
+  suspend fun deleteSourceWaveforms(prefix: String)
+
+  @Query("DELETE FROM lyrics_cache WHERE track_path LIKE :prefix || '%'")
+  suspend fun deleteSourceLyrics(prefix: String)
+
   @Query("SELECT * FROM waveform_peaks WHERE track_path = :path")
   suspend fun getWaveform(path: String): WaveformPeaksEntity?
 
@@ -1753,7 +1773,7 @@ interface CatalogDao {
     TrackFtsEntity::class,
   ],
   views = [ActiveTrackView::class],
-  version = 5,
+  version = 6,
   exportSchema = true,
 )
 abstract class AstraCatalogDatabase : RoomDatabase() {
@@ -1795,5 +1815,14 @@ internal val CATALOG_MIGRATION_4_5 = object : Migration(4, 5) {
   override fun migrate(database: SupportSQLiteDatabase) {
     database.execSQL("ALTER TABLE tracks ADD COLUMN codec_profile TEXT")
     database.execSQL("ALTER TABLE tracks ADD COLUMN is_atmos_joc INTEGER")
+  }
+}
+
+internal val CATALOG_MIGRATION_5_6 = object : Migration(5, 6) {
+  override fun migrate(database: SupportSQLiteDatabase) {
+    database.execSQL("ALTER TABLE catalog_sources ADD COLUMN access_state TEXT NOT NULL DEFAULT 'enabled'")
+    database.execSQL("ALTER TABLE tracks ADD COLUMN missing_upstream INTEGER NOT NULL DEFAULT 0")
+    database.execSQL("DROP VIEW active_tracks")
+    database.execSQL("CREATE VIEW `active_tracks` AS ${ACTIVE_TRACKS.trim()}")
   }
 }

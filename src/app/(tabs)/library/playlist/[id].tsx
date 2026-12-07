@@ -1,3 +1,4 @@
+import { availabilityLabel } from '@/components/sources/sourceAvailability';
 import { ActionButton } from '@/components/ActionButton';
 import {
   useEffect,
@@ -75,7 +76,7 @@ function MissingRow({ entry, onLongPress }: { entry: PlaylistTrackEntry; onLongP
           {entry.fallback_title ?? basename(entry.track_path)}
         </Text>
         <Text variant="label" numberOfLines={1} color={colors.textTertiary}>
-          {entry.fallback_artist ?? 'Track not in library'}
+          {[entry.fallback_artist, availabilityLabel(entry.availability_reason) ?? 'Track not in library'].filter(Boolean).join(' · ')}
         </Text>
       </View>
       <Ionicons name="alert-circle-outline" size={18} color={colors.warning} />

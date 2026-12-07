@@ -128,6 +128,7 @@ private fun JSONObject.optNullableDouble(key: String): Double? =
   if (isNull(key) || !has(key)) null else getDouble(key)
 
 fun ActiveTrackView.toBridgeMap(): Map<String, Any?> = mapOf(
+  "availability_reason" to availabilityReason,
   "id" to id.toDouble(),
   "path" to path,
   "folder_id" to folderId?.toDouble(),

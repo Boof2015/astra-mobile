@@ -28,6 +28,7 @@ data class CatalogSourceEntity(
   @ColumnInfo(name = "updated_at") val updatedAt: Long,
   @ColumnInfo(name = "artist_credit_version", defaultValue = "2")
   val artistCreditVersion: Int = CURRENT_ARTIST_CREDIT_VERSION,
+  @ColumnInfo(name = "access_state", defaultValue = "'enabled'") val accessState: String = "enabled",
 )
 
 @Entity(
@@ -116,19 +117,28 @@ data class TrackEntity(
   val metadataReaderVersion: Int = CURRENT_METADATA_READER_VERSION,
   @ColumnInfo(name = "resolved_artist_names_json") val resolvedArtistNamesJson: String? = null,
   @ColumnInfo(name = "resolved_album_artist_names_json") val resolvedAlbumArtistNamesJson: String? = null,
+  @ColumnInfo(name = "missing_upstream", defaultValue = "0") val missingUpstream: Boolean = false,
 )
 
-@DatabaseView(
-  viewName = "active_tracks",
-  value = """
-    SELECT t.*
-    FROM tracks t
-    INNER JOIN catalog_sources s
-      ON s.source_key = t.source_key
-     AND s.active_generation_id = t.generation_id
-  """,
-)
+internal const val RETAINED_TRACKS = """
+  SELECT t.*, CASE
+    WHEN s.access_state = 'removed' THEN 'source_removed'
+    WHEN s.access_state = 'disabled' THEN 'source_disabled'
+    WHEN t.missing_upstream THEN 'missing_upstream'
+    WHEN s.access_state = 'offline' THEN 'source_offline'
+  END AS availability_reason
+  FROM tracks t JOIN catalog_sources s
+    ON s.source_key = t.source_key AND s.active_generation_id = t.generation_id
+"""
+internal const val VISIBLE_TRACK = "s.access_state IN ('enabled', 'offline') AND t.missing_upstream = 0"
+internal fun String?.isBrowsable() = this == null || this == "source_offline"
+
+internal const val ACTIVE_TRACKS = RETAINED_TRACKS + " WHERE " + VISIBLE_TRACK
+
+@DatabaseView(viewName = "active_tracks", value = ACTIVE_TRACKS)
 data class ActiveTrackView(
+  @ColumnInfo(name = "missing_upstream") val missingUpstream: Boolean = false,
+  @ColumnInfo(name = "availability_reason") val availabilityReason: String? = null,
   val id: Long,
   @ColumnInfo(name = "generation_id") val generationId: String,
   @ColumnInfo(name = "source_key") val sourceKey: String,

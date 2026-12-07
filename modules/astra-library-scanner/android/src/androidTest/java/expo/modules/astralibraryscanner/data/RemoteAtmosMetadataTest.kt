@@ -11,7 +11,7 @@ import org.junit.runner.RunWith
 class RemoteAtmosMetadataTest {
   @Test fun syncPreservesAtmosMetadataAndClearsItWhenTheSourceChanges() = runBlocking {
     val repository = AstraLibraryRepository.get(ApplicationProvider.getApplicationContext())
-    val source = repository.createRemoteSource("jellyfin", "Atmos metadata test", "https://example.invalid", "", false)
+    val source = repository.createRemoteSource("jellyfin", "Atmos metadata test", "https://example.invalid", "", true)
     val sourceId = (source.getValue("id") as Number).toLong()
     val path = "jellyfin://$sourceId/track/atmos-test"
     try {

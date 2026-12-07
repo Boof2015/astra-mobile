@@ -1,3 +1,4 @@
+import { TvRemoveServer } from './TvRemoveServer';
 import { AMBIENT_DELAYS, ambientDelayLabel } from './ambientModel';
 import { useTvAmbientBlock, useTvAmbientSettings } from './ambientState';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -52,7 +53,7 @@ const categories = [
 const sectionId = (index: number) => `settings:section:${index}`;
 type Page = { key: string; title: string; description: string; opener: string; text?: string };
 type Flow = { kind: 'languages'; opener: string } | { kind: 'link'; title: string; url: string; opener: string }
-  | { kind: 'music-picker'; opener: string } | { kind: 'server-name'; source: RemoteSourceRow; opener: string }
+  | { kind: 'music-picker'; opener: string } | { kind: 'server-name'; source: RemoteSourceRow; opener: string } | { kind: 'remove-server'; source: RemoteSourceRow; opener: string }
   | { kind: 'service'; form: ServiceForm; opener: string } | { kind: 'auth'; profileId: string; opener: string } | { kind: 'storage-probe'; opener: string };
 const build = createBuildInfo(Constants.expoConfig);
 
@@ -111,7 +112,7 @@ export function TvSettings({ actions, setEntry, setImmersive }: { actions: TvAct
   const closeFlow = () => { if (!flow) return; Keyboard.dismiss(); setFlow(null); request(flow.opener); };
   const backPage = () => { if (!leaf) return; setHistory(previous => previous.slice(0, -1)); setTextPage(0); request(leaf.opener); };
   useTvBackHandler(active, () => {
-    if (flow?.kind === 'service' || flow?.kind === 'auth' || flow?.kind === 'storage-probe' || flow?.kind === 'music-picker') return false;
+    if (flow?.kind === 'remove-server' || flow?.kind === 'service' || flow?.kind === 'auth' || flow?.kind === 'storage-probe' || flow?.kind === 'music-picker') return false;
     if (flow) { if (Keyboard.isVisible()) Keyboard.dismiss(); else closeFlow(); return true; }
     if (grab) { setGrab(null); return true; }
     if (leaf) { backPage(); return true; }
@@ -230,7 +231,7 @@ export function TvSettings({ actions, setEntry, setImmersive }: { actions: TvAct
       })), undefined, undefined, library.isScanning)] : [];
   } else if (leaf?.key === 'servers') {
     rows = [link('add', 'Add server', () => open('add-server', 'Add server', 'Choose the type of music server you use')),
-      ...sources.map(source => link(`source:${source.id}`, source.name, () => openServer(source), remote.progressById[source.id] ? 'Syncing…' : source.enabled ? source.last_status === 'ok' ? 'Connected' : source.last_status === 'error' ? 'Needs attention' : 'Not synced' : 'Disabled', source.type === 'jellyfin' ? 'Jellyfin' : 'Subsonic'))];
+      ...sources.map(source => link(`source:${source.id}`, source.name, () => openServer(source), remote.progressById[source.id] ? 'Syncing…' : source.enabled ? source.last_status === 'ok' ? 'Connected' : source.last_status === 'offline' ? 'Offline' : source.last_status === 'error' ? 'Needs attention' : 'Not synced' : 'Disabled', source.type === 'jellyfin' ? 'Jellyfin' : 'Subsonic'))];
   } else if (leaf?.key === 'add-server') rows = [
     link('subsonic', 'Subsonic', () => setFlow({ kind: 'service', form: { kind: 'server', type: 'subsonic' }, opener: focused }), undefined, 'Navidrome, Airsonic, Gonic and compatible servers'),
     link('jellyfin', 'Jellyfin', () => setFlow({ kind: 'service', form: { kind: 'server', type: 'jellyfin' }, opener: focused }), undefined, 'Connect your Jellyfin music library'),
@@ -243,7 +244,7 @@ export function TvSettings({ actions, setEntry, setImmersive }: { actions: TvAct
       link('sync', progress ? 'Syncing…' : 'Sync library', () => change(() => remote.syncSource(source.id)), progress ? `${progress.current}${progress.total ? ` / ${progress.total}` : ''}` : source.last_sync_at ? new Date(source.last_sync_at).toLocaleString() : 'Not synced', progress?.detail ?? undefined, !source.enabled),
       readout('address', 'Server address', source.base_url),
       ...(source.last_error ? [readout('error', source.last_status === 'ok' ? 'Last sync' : 'Connection error', source.last_error)] : []),
-      link('remove', 'Remove server', () => confirm('Remove server?', 'Remove this connection and its imported library from this TV. Your server files are kept.', 'Remove', () => change(async () => { await remote.deleteSource(source.id, true); setHistory(previous => previous.slice(0, -1)); request(settingsRowId('servers', 'add')); })))] : [];
+      link('remove', 'Remove server', () => setFlow({ kind: 'remove-server', source, opener: focused }))] : [];
   } else if (leaf?.key === 'lastfm') {
     rows = [toggle('enabled', 'Enable scrobbling', lastfm.status?.enabled ?? false, enabled => updateScrobbling(() => lastfm.setEnabled(enabled)), 'Submit listening activity to your enabled destinations.', !lastfm.status?.profiles.some(profile => profile.connected)),
       ...(lastfm.status?.profiles ?? []).map(profile => link(`profile:${profile.id}`, profile.name, () => openProfile(profile), profile.connected ? profile.username ?? 'Configured' : 'Connect', profile.lastError ?? profileProtocol(profile))),
@@ -319,6 +320,9 @@ export function TvSettings({ actions, setEntry, setImmersive }: { actions: TvAct
     {flow && <TvFocusRegion enabled><View style={[box(0, 0, 960, 540), { backgroundColor: tv.bg }]}>
       {flow.kind === 'service' ? <TvServiceForm form={flow.form} close={closeFlow} saved={serviceSaved} />
         : flow.kind === 'music-picker' ? <TvMusicPicker close={closeFlow} saved={closeFlow} />
+        : flow.kind === 'remove-server' ? <TvRemoveServer id={flow.source.id} name={flow.source.name} close={closeFlow} done={() => {
+          setFlow(null); setHistory(previous => previous.slice(0, -1)); request(settingsRowId('servers', 'add'));
+        }} />
         : flow.kind === 'server-name' ? <TvNameFlow initial={flow.source.name} labels={{ eyebrow: 'MUSIC SERVER', title: 'Name this connection', description: 'Choose a name that is easy to recognize.', field: 'Connection name', verb: 'Save' }} cancel={closeFlow} submit={async name => {
           await remote.updateSource(flow.source.id, { name }); setHistory(previous => previous.map(entry => entry.key === `server:${flow.source.id}` ? { ...entry, title: name } : entry)); closeFlow();
         }} />
