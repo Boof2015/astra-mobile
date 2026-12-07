@@ -1,12 +1,10 @@
-// Synchronous stream/cover URL resolution for remote tracks. Reads the decrypted
-// config from the in-memory registry (remoteConfig) and delegates to the client URL
-// builders. Returns null when the source isn't loaded yet (e.g. Jellyfin not
-// authenticated) — callers fall back to no-art / the identity path.
+// Queue handles and artwork URLs use the in-memory source registry. The Android
+// player resolves a handle when it opens a track or seeks to a new byte range.
 
 import type { Track } from '@/types/audio';
 import type { RemoteConnectionConfig } from '@/types/remote';
-import { getResolvedRemoteConfig, type ResolvedRemoteConfig } from './remoteConfig';
-import { buildSubsonicCoverArtUrl, buildSubsonicStreamUrl } from './subsonic';
+import { getResolvedRemoteConfig, requirePlaybackConfig, type ResolvedRemoteConfig } from './remoteConfig';
+import { buildSubsonicCoverArtUrl, buildSubsonicStreamUrl, buildSubsonicTrackPath, subsonicEndpointUrl } from './subsonic';
 import { buildJellyfinCoverArtUrl, buildJellyfinTrackPath, normalizeJellyfinBaseUrl } from './jellyfin';
 
 function connection(cfg: ResolvedRemoteConfig): RemoteConnectionConfig {
@@ -23,7 +21,7 @@ function originalAudioKey(cfg: ResolvedRemoteConfig, track: Track, address: stri
     track.bitDepth, track.channels, track.bitrate]);
 }
 
-/** Jellyfin resolves credentials in the Android data source when it opens the track. */
+/** Android resolves a queued handle against the current source on each data-source open. */
 export function streamRequestForTrack(track: Track): { url: string; retainedAudioKey?: string } | null {
   if (!track.sourceType || track.sourceType === 'local') return null;
   if (track.sourceId == null || !track.sourceTrackId) return null;
@@ -31,8 +29,10 @@ export function streamRequestForTrack(track: Track): { url: string; retainedAudi
   if (!cfg || cfg.type !== track.sourceType) return null;
 
   if (cfg.type === 'subsonic') {
-    const url = buildSubsonicStreamUrl(connection(cfg), track.sourceTrackId);
-    return { url, retainedAudioKey: originalAudioKey(cfg, track, url) };
+    return {
+      url: buildSubsonicTrackPath(cfg.id, track.sourceTrackId) + '?generation=' + cfg.generation,
+      retainedAudioKey: originalAudioKey(cfg, track, subsonicEndpointUrl(cfg.baseUrl, 'stream').href),
+    };
   }
   if (cfg.type === 'jellyfin') {
     return {
@@ -41,6 +41,10 @@ export function streamRequestForTrack(track: Track): { url: string; retainedAudi
     };
   }
   return null;
+}
+
+export function resolveSubsonicPlaybackUrl(sourceId: number, generation: number, trackId: string): string {
+  return buildSubsonicStreamUrl(requirePlaybackConfig(sourceId, generation, 'subsonic'), trackId);
 }
 
 /** Placeholder the native Android Auto artwork provider substitutes with the cover id. */

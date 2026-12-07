@@ -18,6 +18,7 @@
 //   9. Jellyfin byte-range requests resolve account credentials at open and renew once on 401
 //  10. remote Ogg playback defers the duration probe until a seek needs its index
 //  11. retain complete Subsonic and Jellyfin Originals for offline replay under a stable media key
+//  12. resolve queued Subsonic and Jellyfin accounts before opening retained or network audio
 
 plugins {
   id 'com.android.library'

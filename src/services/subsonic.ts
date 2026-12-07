@@ -197,14 +197,17 @@ function buildAuthQuery(
   return query;
 }
 
+export function subsonicEndpointUrl(baseUrl: string, endpoint: string): URL {
+  return new URL(`${normalizeSubsonicBaseUrl(baseUrl)}/rest/${endpoint}.view`);
+}
+
 function buildSubsonicEndpointUrl(
   config: RemoteConnectionConfig,
   endpoint: string,
   params: Record<string, string | number | boolean | null | undefined>,
   options: { includeFormat?: boolean } = {}
 ): URL {
-  const baseUrl = normalizeSubsonicBaseUrl(config.baseUrl);
-  const url = new URL(`${baseUrl}/rest/${endpoint}.view`);
+  const url = subsonicEndpointUrl(config.baseUrl, endpoint);
   const auth = buildAuthQuery(config, options);
   for (const [key, value] of Object.entries(auth)) {
     url.searchParams.set(key, value);

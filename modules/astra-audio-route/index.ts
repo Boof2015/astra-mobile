@@ -1,16 +1,17 @@
 import { requireOptionalNativeModule, type NativeModule } from 'expo-modules-core';
 import type { AudioOutputRoute } from '../../src/types/audio';
 import type { AudioDiagnosticsSnapshot } from '../../src/audio/audioDiagnostics';
+import type { RemoteSourceType } from '../../src/types/remote';
 
 type AstraAudioRouteEvents = {
   onAudioRouteChanged: (route: AudioOutputRoute | null) => void;
-  onJellyfinPlaybackRequest: (event: {
-    id: string; sourceId: number; generation: number; trackId: string; rejectedToken: string | null; allowSignIn: boolean;
+  onRemotePlaybackRequest: (event: {
+    id: string; provider: RemoteSourceType; sourceId: number; generation: number; trackId: string; rejectedToken: string | null; allowSignIn: boolean;
   }) => void;
 };
 
 declare class AstraAudioRouteModuleType extends NativeModule<AstraAudioRouteEvents> {
-  finishJellyfinPlaybackRequest(id: string, url: string | null, token: string | null, authorization: string | null, error: string | null): void;
+  finishRemotePlaybackRequest(id: string, url: string | null, token: string | null, authorization: string | null, error: string | null): void;
   getCurrentRoute(): AudioOutputRoute | null;
   getAudioDiagnostics(): AudioDiagnosticsSnapshot;
   start(): void;
@@ -22,7 +23,7 @@ const native = requireOptionalNativeModule<AstraAudioRouteModuleType>('AstraAudi
 export const isAstraAudioRouteAvailable = native !== null;
 
 export const AstraAudioRoute = native ?? {
-  finishJellyfinPlaybackRequest: () => {},
+  finishRemotePlaybackRequest: () => {},
   addListener: () => ({ remove: () => {} }),
   removeAllListeners: () => {},
   getCurrentRoute: () => null,

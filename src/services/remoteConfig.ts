@@ -35,6 +35,15 @@ export function getResolvedRemoteConfig(id: number) {
   return registry.get(id);
 }
 
+export function requirePlaybackConfig(id: number, generation: number, provider: RemoteSourceType) {
+  const config = registry.get(id);
+  if (config?.type !== provider || config.generation !== generation) {
+    const label = provider === 'subsonic' ? 'Subsonic' : 'Jellyfin';
+    throw new Error(`${label} source changed. Select the track again from your library.`);
+  }
+  return config;
+}
+
 export function updateResolvedRemoteAuth(
   id: number,
   auth: { accessToken: string; userId: string }

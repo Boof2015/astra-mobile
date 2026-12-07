@@ -1,7 +1,7 @@
 package com.doublesymmetry.kotlinaudio.players
 
-import expo.modules.astraaudioroute.JellyfinPlaybackBridge
-import expo.modules.astraaudioroute.JellyfinPlaybackFailure
+import expo.modules.astraaudioroute.RemotePlaybackBridge
+import expo.modules.astraaudioroute.RemotePlaybackFailure
 import okhttp3.HttpUrl
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -20,10 +20,10 @@ class JellyfinMediaSourceTest {
 
     private fun openRange(url: HttpUrl = server.url("/audio")): Int {
         val request = Request.Builder().url(url).header("Range", "bytes=64000-").build()
-        val credentials = JellyfinPlaybackBridge.Request(url.toString(), "expired", "session-expired")
-        val call = JellyfinMediaSource.openCall(request, credentials) { rejected ->
+        val credentials = RemotePlaybackBridge.Request(url.toString(), "expired", "session-expired")
+        val call = RemoteMediaSource.jellyfinCall(request, credentials) { rejected ->
             rejectedTokens.add(rejected)
-            JellyfinPlaybackBridge.Request(url.toString(), "renewed", "session-renewed")
+            RemotePlaybackBridge.Request(url.toString(), "renewed", "session-renewed")
         }
         return call.execute().use { it.code }
     }
@@ -45,14 +45,14 @@ class JellyfinMediaSourceTest {
 
     @Test fun secondUnauthorizedResponseIsTerminal() {
         repeat(2) { server.enqueue(MockResponse().setResponseCode(401)) }
-        assertThrows(JellyfinPlaybackFailure::class.java) { openRange() }
+        assertThrows(RemotePlaybackFailure::class.java) { openRange() }
         assertEquals(2, server.requestCount)
         assertEquals(listOf("expired"), rejectedTokens)
     }
 
     @Test fun permissionDeniedIsTerminalOnFirstRequest() {
         server.enqueue(MockResponse().setResponseCode(403))
-        assertThrows(JellyfinPlaybackFailure::class.java) { openRange() }
+        assertThrows(RemotePlaybackFailure::class.java) { openRange() }
         assertEquals(1, server.requestCount)
         assertEquals(emptyList<String>(), rejectedTokens)
     }
@@ -61,7 +61,7 @@ class JellyfinMediaSourceTest {
         MockWebServer().use { destination ->
             destination.enqueue(MockResponse().setResponseCode(401))
             server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", destination.url("/public")))
-            assertThrows(JellyfinPlaybackFailure::class.java) { openRange() }
+            assertThrows(RemotePlaybackFailure::class.java) { openRange() }
             val forwarded = destination.takeRequest()
             assertEquals("bytes=64000-", forwarded.getHeader("Range"))
             assertNull(forwarded.getHeader("X-Emby-Token"))

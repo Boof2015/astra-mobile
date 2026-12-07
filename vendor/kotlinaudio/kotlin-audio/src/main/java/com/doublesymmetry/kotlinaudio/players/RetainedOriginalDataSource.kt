@@ -50,7 +50,10 @@ internal class RetainedOriginalDataSource(
     override fun getResponseHeaders(): Map<String, List<String>> = source.responseHeaders
 
     override fun open(spec: DataSpec): Long {
-        val key = checkNotNull(spec.key)
+        val key = spec.key ?: run {
+            source = network
+            return network.open(spec)
+        }
         val disk = try { store() } catch (_: IOException) { null }
         if (disk != null) {
             openSnapshot(disk, key, spec)?.let { return it }

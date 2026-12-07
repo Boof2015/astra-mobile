@@ -46,9 +46,8 @@ let carQueueSequence = 0;
 const carQueueEpoch = Date.now().toString(36);
 
 export function toRntpTrack(track: Track): RntpTrack {
-  // Remote tracks play from a resolved HTTP stream URL; the stable identity path
-  // (subsonic://|jellyfin://) rides along as `astraPath` so history/favorites/now-
-  // playing match the `tracks` row. Local tracks already play from their path.
+  // Remote playback handles identify the queued account generation. Keep the catalog
+  // path separately so history, favorites and Now Playing match the tracks row.
   const isRemote = !!track.sourceType && track.sourceType !== 'local';
   const stream = isRemote ? streamRequestForTrack(track) : null;
   // RNTP hands `artwork` to MediaSession/notification code, which eagerly

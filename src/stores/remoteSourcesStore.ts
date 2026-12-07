@@ -20,6 +20,7 @@ import {
 import {
   clearResolvedRemoteConfig,
   getResolvedRemoteConfig,
+  requirePlaybackConfig,
   setResolvedRemoteConfig,
   updateResolvedRemoteAuth,
 } from '@/services/remoteConfig';
@@ -131,10 +132,7 @@ const playbackSignIns = new Map<number, Promise<JellyfinAuthContext>>();
 export async function resolveJellyfinPlaybackRequest(
   sourceId: number, generation: number, trackId: string, rejectedToken: string | null, allowSignIn = true,
 ) {
-  const config = getResolvedRemoteConfig(sourceId);
-  if (!config || config.type !== 'jellyfin' || config.generation !== generation) {
-    throw new Error('Jellyfin source changed. Select the track again from your library.');
-  }
+  const config = requirePlaybackConfig(sourceId, generation, 'jellyfin');
   let token = config.accessToken;
   const url = buildJellyfinOriginalStreamUrl(config, trackId);
   if (!token || token === rejectedToken) {

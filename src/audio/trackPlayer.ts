@@ -2,7 +2,7 @@ import TrackPlayer, {
   AppKilledPlaybackBehavior,
   Capability,
 } from 'react-native-track-player';
-import { startJellyfinPlaybackAuth } from './jellyfinPlaybackAuth';
+import { startRemotePlaybackAuth } from './remotePlaybackAuth';
 
 /**
  * Idempotent RNTP setup. RNTP runs on Media3/ExoPlayer under the hood, which
@@ -13,7 +13,7 @@ import { startJellyfinPlaybackAuth } from './jellyfinPlaybackAuth';
 let setupPromise: Promise<void> | null = null;
 
 export function setupPlayer(options: { allowBackgroundSetup?: boolean } = {}): Promise<void> {
-  startJellyfinPlaybackAuth();
+  startRemotePlaybackAuth();
   if (!setupPromise) {
     setupPromise = doSetup(options).catch((err) => {
       setupPromise = null; // allow a retry on a genuine failure

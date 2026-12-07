@@ -8,11 +8,12 @@ import com.google.android.exoplayer2.ext.okhttp.OkHttpDataSource
 import com.google.android.exoplayer2.extractor.ExtractorsFactory
 import com.google.android.exoplayer2.source.ProgressiveMediaSource
 import com.google.android.exoplayer2.upstream.DataSource
+import com.google.android.exoplayer2.upstream.HttpDataSource
 import com.google.android.exoplayer2.upstream.DefaultLoadErrorHandlingPolicy
 import com.google.android.exoplayer2.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import com.google.android.exoplayer2.upstream.ResolvingDataSource
-import expo.modules.astraaudioroute.JellyfinPlaybackBridge
-import expo.modules.astraaudioroute.JellyfinPlaybackFailure
+import expo.modules.astraaudioroute.RemotePlaybackBridge
+import expo.modules.astraaudioroute.RemotePlaybackFailure
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -20,13 +21,26 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.InterruptedIOException
 
-internal fun Throwable.jellyfinFailure() =
-    generateSequence(this) { it.cause }.filterIsInstance<JellyfinPlaybackFailure>().firstOrNull()
+internal fun Throwable.remotePlaybackFailure() =
+    generateSequence(this) { it.cause }.filterIsInstance<RemotePlaybackFailure>().firstOrNull()
 
-internal object JellyfinMediaSource {
+internal object RemoteMediaSource {
+    private val errorPolicy = object : DefaultLoadErrorHandlingPolicy() {
+        override fun getRetryDelayMsFor(info: LoadErrorInfo): Long =
+            if (info.exception.remotePlaybackFailure() != null) C.TIME_UNSET else super.getRetryDelayMsFor(info)
+    }
+
+    fun subsonicFactory(context: Context, http: HttpDataSource.Factory, extractors: ExtractorsFactory): ProgressiveMediaSource.Factory {
+        val source = ResolvingDataSource.Factory(RetainedOriginalDataSource.factory(context, http)) { spec ->
+            val target = RemotePlaybackBridge.prepare(spec.uri)
+            spec.withUri(Uri.parse(target.url))
+        }
+        return ProgressiveMediaSource.Factory(source, extractors).setLoadErrorHandlingPolicy(errorPolicy)
+    }
+
     private class Session(
-        val credentials: JellyfinPlaybackBridge.Request,
-        val refresh: (String) -> JellyfinPlaybackBridge.Request,
+        val credentials: RemotePlaybackBridge.Request,
+        val refresh: (String) -> RemotePlaybackBridge.Request,
     ) {
         val origin = credentials.url.toHttpUrl()
         fun owns(url: HttpUrl) = url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
@@ -60,7 +74,7 @@ internal object JellyfinMediaSource {
             when (response.code) {
                 401, 403 -> {
                     response.close()
-                    throw JellyfinPlaybackFailure(if (response.code == 401)
+                    throw RemotePlaybackFailure("jellyfin", if (response.code == 401)
                         "Jellyfin rejected the sign-in. Reconnect this server in Sources."
                     else "Jellyfin denied playback. Check this account’s streaming permission.")
                 }
@@ -68,34 +82,31 @@ internal object JellyfinMediaSource {
             }
         }.build()
 
-    internal fun openCall(
+    internal fun jellyfinCall(
         request: Request,
-        credentials: JellyfinPlaybackBridge.Request,
-        refresh: (String) -> JellyfinPlaybackBridge.Request,
+        credentials: RemotePlaybackBridge.Request,
+        refresh: (String) -> RemotePlaybackBridge.Request,
     ): Call = http.newCall(request.newBuilder().tag(Session::class.java, Session(credentials, refresh)).build())
 
     // ExoPlayer may reopen for duration discovery and seeks. Each data source owns its
     // request context while all sources share the HTTP connection pool.
-    fun create(context: Context, item: MediaItem, identity: Uri, userAgent: String, extractors: ExtractorsFactory): ProgressiveMediaSource {
+    fun jellyfin(context: Context, item: MediaItem, identity: Uri, userAgent: String, extractors: ExtractorsFactory): ProgressiveMediaSource {
         val factory = DataSource.Factory {
-            lateinit var target: JellyfinPlaybackBridge.Target
+            lateinit var target: RemotePlaybackBridge.Target
             val calls = Call.Factory { request ->
-                val credentials = target.credentials ?: JellyfinPlaybackBridge.resolve(identity, null)
-                openCall(request, credentials) { rejected -> JellyfinPlaybackBridge.resolve(identity, rejected) }
+                val credentials = target.credentials ?: RemotePlaybackBridge.resolve(identity, null)
+                jellyfinCall(request, credentials) { rejected -> RemotePlaybackBridge.resolve(identity, rejected) }
             }
             val upstream = OkHttpDataSource.Factory(calls).setUserAgent(userAgent).createDataSource()
             val source = if (item.localConfiguration?.customCacheKey != null) RetainedOriginalDataSource(context, upstream) else upstream
             ResolvingDataSource(source) { spec ->
                 // Even a disk hit must still belong to the queued account generation.
-                target = JellyfinPlaybackBridge.prepare(identity)
+                target = RemotePlaybackBridge.prepare(identity)
                 spec.withUri(Uri.parse(target.url)).withAdditionalHeaders(mapOf("Accept-Encoding" to "identity"))
             }
         }
         return ProgressiveMediaSource.Factory(factory, extractors)
-            .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
-                override fun getRetryDelayMsFor(info: LoadErrorInfo): Long =
-                    if (info.exception.jellyfinFailure() != null) C.TIME_UNSET else super.getRetryDelayMsFor(info)
-            })
+            .setLoadErrorHandlingPolicy(errorPolicy)
             .createMediaSource(item)
     }
 }

@@ -19,7 +19,7 @@ const hook = registerHooks({
     return next(specifier, context);
   },
 });
-const { streamRequestForTrack } = await import('./remoteUrls.ts');
+const { resolveSubsonicPlaybackUrl, streamRequestForTrack } = await import('./remoteUrls.ts');
 const { buildSubsonicStreamUrl } = await import('./subsonic.ts');
 const { buildJellyfinOriginalStreamUrl, buildJellyfinStreamRequestHeaders } = await import('./jellyfin.ts');
 hook.deregister();
@@ -54,7 +54,11 @@ test('Subsonic playback requests the original even when the server defaults to t
     title: 'Fixture', artist: 'Artist', album: 'Album', duration: 20, format: 'OPUS',
   });
   assert.ok(request);
-  const { pathname, searchParams } = new URL(request.url);
+  const queued = new URL(request.url);
+  assert.equal(queued.protocol, 'subsonic:');
+  assert.deepEqual([...queued.searchParams.keys()], ['generation']);
+  const generation = Number(queued.searchParams.get('generation'));
+  const { pathname, searchParams } = new URL(resolveSubsonicPlaybackUrl(source.id, generation, trackId));
   assert.equal(pathname, '/navidrome/rest/stream.view');
   assert.equal(searchParams.get('id'), trackId);
   assert.equal(searchParams.get('format'), 'raw');
@@ -62,6 +66,14 @@ test('Subsonic playback requests the original even when the server defaults to t
   assert.match(searchParams.get('s')!, /^[\da-f]{12}$/);
   assert.equal(searchParams.get('t'), createHash('md5').update(source.password + searchParams.get('s')).digest('hex'));
   assert.equal(searchParams.has('p'), false);
+  const reopened = new URL(resolveSubsonicPlaybackUrl(source.id, generation, trackId));
+  assert.notEqual(reopened.searchParams.get('s'), searchParams.get('s'));
+  for (const replacement of [{ ...source, username: 'other' }, { ...source, type: 'jellyfin' as const }]) {
+    setResolvedRemoteConfig(replacement);
+    assert.throws(() => resolveSubsonicPlaybackUrl(source.id, generation, trackId), /Subsonic source changed/);
+  }
+  clearResolvedRemoteConfig(source.id);
+  assert.throws(() => resolveSubsonicPlaybackUrl(source.id, generation, trackId), /Subsonic source changed/);
 });
 
 test('a capped Subsonic stream still allows server transcoding', () => {
@@ -84,27 +96,50 @@ test('retained Original identity follows the account, song and audio revision ac
   const previousKey = JSON.stringify([1, 'subsonic', 7, 'https://proxy@music.invalid/navidrome/rest/stream.view',
     'listener', 'song', 'original', 'album/song.opus', 20, 'OPUS', null, null, null, null, null]);
   assert.equal(key, previousKey, 'existing Subsonic entries still have the same disk key');
-  const query = new URL(first.url).searchParams;
-  for (const secret of [config.password, 'proxy-pass', query.get('s')!, query.get('t')!]) {
+  for (const secret of [config.password, 'proxy-pass']) {
     assert.ok(!key.includes(secret));
+    assert.ok(!first.url.includes(secret));
   }
   setResolvedRemoteConfig({ ...config, password: 'rotated', baseUrl: config.baseUrl + '/' });
   const next = streamRequestForTrack({ ...track, title: 'New display title' })!;
   assert.notEqual(next.url, first.url);
   assert.equal(next.retainedAudioKey, key);
-  const revisions: Partial<Track>[] = [
-    { sourceTrackId: 'other' }, { sourcePath: 'new.opus' }, { duration: 21 }, { format: 'FLAC' },
-    { codec: 'opus' }, { sampleRate: 48000 }, { bitDepth: 24 }, { channels: 6 }, { bitrate: 128000 },
-  ];
-  for (const revision of revisions) {
-    assert.notEqual(streamRequestForTrack({ ...track, ...revision })?.retainedAudioKey, key);
-  }
   for (const account of [{ ...config, id: 9 }, { ...config, username: 'listener2' },
     { ...config, baseUrl: 'https://music.invalid/other' }]) {
     setResolvedRemoteConfig(account);
     assert.notEqual(streamRequestForTrack({ ...track, sourceId: account.id })?.retainedAudioKey, key);
   }
 });
+
+for (const provider of ['subsonic', 'jellyfin'] as const) {
+  test(`${provider} isolates same-ID accounts and replaces retained audio only for audio revisions`, t => {
+    const config = { ...source, type: provider };
+    const track: Track = {
+      id: '12', path: `${provider}://7/track/same`, sourceType: provider, sourceId: config.id,
+      sourceTrackId: 'same', sourcePath: 'song.wav', duration: 3, format: 'wav', codec: 'pcm',
+      sampleRate: 44100, bitDepth: 16, channels: 1, bitrate: 706,
+      title: 'First title', album: 'Album', artist: 'Artist',
+    };
+    setResolvedRemoteConfig(config);
+    t.after(() => clearResolvedRemoteConfig(config.id));
+    const key = streamRequestForTrack(track)!.retainedAudioKey;
+    assert.ok(key);
+    const revisions: Partial<Track>[] = [
+      { sourceTrackId: 'other' }, { sourcePath: 'moved.wav' }, { duration: 4 }, { format: 'FLAC' },
+      { codec: 'flac' }, { sampleRate: 48000 }, { bitDepth: 24 }, { channels: 2 }, { bitrate: 768 },
+      { sourcePath: undefined }, { codec: undefined }, { sampleRate: undefined },
+    ];
+    for (const revision of revisions) {
+      assert.notEqual(streamRequestForTrack({ ...track, ...revision })?.retainedAudioKey, key);
+    }
+    assert.equal(streamRequestForTrack({ ...track, id: '19', title: 'Retitled', artist: 'Corrected',
+      album: 'Renamed', genre: 'New', artworkSourceId: 'new-cover' })?.retainedAudioKey, key);
+    setResolvedRemoteConfig({ ...config, username: 'second' });
+    assert.notEqual(streamRequestForTrack(track)?.retainedAudioKey, key);
+    setResolvedRemoteConfig({ ...config, baseUrl: 'https://music.invalid/another' });
+    assert.notEqual(streamRequestForTrack(track)?.retainedAudioKey, key);
+  });
+}
 
 test('Jellyfin Original uses the authenticated static audio endpoint', t => {
   const config = {

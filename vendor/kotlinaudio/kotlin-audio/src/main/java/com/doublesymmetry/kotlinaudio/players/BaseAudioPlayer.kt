@@ -136,8 +136,8 @@ abstract class BaseAudioPlayer internal constructor(
     private val sharedHttpProgressiveFactory: ProgressiveMediaSource.Factory by lazy {
         ProgressiveMediaSource.Factory(sharedHttpDataSourceFactory, remoteExtractorsFactory)
     }
-    private val retainedOriginalFactory by lazy {
-        ProgressiveMediaSource.Factory(RetainedOriginalDataSource.factory(context, httpFactory), remoteExtractorsFactory)
+    private val subsonicFactory by lazy {
+        RemoteMediaSource.subsonicFactory(context, httpFactory, remoteExtractorsFactory)
     }
 
     val notificationManager: NotificationManager
@@ -174,13 +174,12 @@ abstract class BaseAudioPlayer internal constructor(
         get() {
             val measured = exoPlayer.duration
             if (measured != C.TIME_UNSET) return measured
-            val item = currentItem ?: return 0
+            if (exoPlayer.isCurrentMediaItemLive) return 0
             // Show the catalog duration while a remote Ogg has deferred its last-page read.
-            val url = item.audioUrl
-            return if (!exoPlayer.isCurrentMediaItemLive &&
-                (url.startsWith("jellyfin://") || url.startsWith("https://") || url.startsWith("http://"))) {
-                item.duration ?: 0
-            } else 0
+            return when (exoPlayer.currentMediaItem?.localConfiguration?.uri?.scheme) {
+                "subsonic", "jellyfin", "https", "http" -> currentItem?.duration ?: 0
+                else -> 0
+            }
         }
 
     val isCurrentMediaItemLive: Boolean
@@ -523,8 +522,9 @@ abstract class BaseAudioPlayer internal constructor(
             .build()
 
         if (uri.scheme == "jellyfin") {
-            return JellyfinMediaSource.create(context, mediaItem, uri, defaultUserAgent, remoteExtractorsFactory)
+            return RemoteMediaSource.jellyfin(context, mediaItem, uri, defaultUserAgent, remoteExtractorsFactory)
         }
+        if (uri.scheme == "subsonic") return subsonicFactory.createMediaSource(mediaItem)
         val hasCustomConfig =
             options != null && (!options.userAgent.isNullOrBlank() || !options.headers.isNullOrEmpty())
 
@@ -532,8 +532,6 @@ abstract class BaseAudioPlayer internal constructor(
         if (options?.resourceId == null && !hasCustomConfig && audioItem.type == MediaType.DEFAULT) {
             return if (isUriLocalFile(uri)) {
                 sharedLocalProgressiveFactory.createMediaSource(mediaItem)
-            } else if (options?.retainedAudioKey != null) {
-                retainedOriginalFactory.createMediaSource(mediaItem)
             } else {
                 sharedHttpProgressiveFactory.createMediaSource(mediaItem)
             }
@@ -832,8 +830,8 @@ abstract class BaseAudioPlayer internal constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val access = error.jellyfinFailure()
-            val _playbackError = if (access != null) PlaybackError("jellyfin-access", access.message) else PlaybackError(
+            val access = error.remotePlaybackFailure()
+            val _playbackError = if (access != null) PlaybackError("${access.provider}-access", access.message) else PlaybackError(
                 error.errorCodeName
                     .replace("ERROR_CODE_", "")
                     .lowercase(Locale.getDefault())
