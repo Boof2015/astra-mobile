@@ -2,9 +2,6 @@
 // config from the in-memory registry (remoteConfig) and delegates to the client URL
 // builders. Returns null when the source isn't loaded yet (e.g. Jellyfin not
 // authenticated) — callers fall back to no-art / the identity path.
-//
-// Audiophile default: original-quality streams (no Subsonic maxBitRate, Jellyfin
-// Download endpoint rather than transcode).
 
 import type { Track } from '@/types/audio';
 import type { RemoteConnectionConfig } from '@/types/remote';

@@ -539,15 +539,15 @@ export function buildSubsonicStreamUrl(
   options: { maxBitRateKbps?: number } = {}
 ): string {
   const maxBitRateKbps = options.maxBitRateKbps;
+  const hasBitrateLimit =
+    typeof maxBitRateKbps === 'number' && Number.isFinite(maxBitRateKbps) && maxBitRateKbps >= 1;
   return buildSubsonicEndpointUrl(
     config,
     'stream',
     {
       id: sourceTrackId,
-      maxBitRate:
-        typeof maxBitRateKbps === 'number' && Number.isFinite(maxBitRateKbps) && maxBitRateKbps > 0
-          ? Math.trunc(maxBitRateKbps)
-          : undefined,
+      format: hasBitrateLimit ? undefined : 'raw',
+      maxBitRate: hasBitrateLimit ? Math.trunc(maxBitRateKbps) : 0,
     },
     { includeFormat: false }
   ).toString();
