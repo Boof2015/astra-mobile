@@ -29,7 +29,7 @@ import {
   type JellyfinAuthContext,
 } from '@/services/jellyfin';
 import { testSubsonicConnection } from '@/services/subsonic';
-import { syncRemoteSource } from '@/library/remoteSync';
+import { checkRemoteSyncSignal, syncRemoteSource, withRemoteSourceWrite } from '@/library/remoteSync';
 import { useLibraryStore } from '@/stores/libraryStore';
 import type {
   RemoteConnectionConfig,
@@ -85,26 +85,39 @@ async function persistArtAuthIfNeeded(source: RemoteSourceRow): Promise<void> {
   AstraCar.registerArtworkSource(source.id, template ?? null);
 }
 
+const activeSyncs = new Map<number, AbortController>();
+
+function cancelSourceSync(id: number): void {
+  const active = activeSyncs.get(id);
+  if (!active) return;
+  active.abort();
+  activeSyncs.delete(id);
+  useRemoteSourcesStore.setState(state => ({ progressById: { ...state.progressById, [id]: null } }));
+}
+
 /** Ensure a usable Jellyfin token, authenticating + persisting it if missing. */
 async function ensureJellyfinAuth(
   source: RemoteSourceRow,
-  config: RemoteConnectionConfig
+  config: RemoteConnectionConfig,
+  signal: AbortSignal,
 ): Promise<JellyfinAuthContext> {
   const cached = await getRemoteSecureAuth(source.id);
+  checkRemoteSyncSignal(signal);
   if (cached.accessToken && cached.userId) {
     return { accessToken: cached.accessToken, userId: cached.userId };
   }
-  const auth = await authenticateJellyfin(config);
-  await setRemoteSecureAuth(source.id, {
-    accessToken: auth.accessToken,
-    userId: auth.userId,
-    deviceId: buildJellyfinDeviceId(config),
-  });
-  updateResolvedRemoteAuth(source.id, auth);
-  // Token (re)issued — refresh the native Auto cover-art template so it isn't stale.
-  const artTemplate = buildCoverArtUrlTemplate(source.id);
-  if (artTemplate) await setRemoteArtAuth(source.id, artTemplate);
-  AstraCar.registerArtworkSource(source.id, artTemplate ?? null);
+  const auth = await authenticateJellyfin(config, { signal });
+  await withRemoteSourceWrite(source.id, async () => {
+    await setRemoteSecureAuth(source.id, {
+      accessToken: auth.accessToken,
+      userId: auth.userId,
+      deviceId: buildJellyfinDeviceId(config),
+    });
+    updateResolvedRemoteAuth(source.id, auth);
+    const artTemplate = buildCoverArtUrlTemplate(source.id);
+    if (artTemplate) await setRemoteArtAuth(source.id, artTemplate);
+    AstraCar.registerArtworkSource(source.id, artTemplate ?? null);
+  }, signal);
   return auth;
 }
 
@@ -138,8 +151,12 @@ export const useRemoteSourcesStore = create<RemoteSourcesStore>((set, get) => ({
       initPromise = (async () => {
         const sources = await AstraLibraryData.listRemoteSources<RemoteSourceRow>();
         // Populate the URL registry from cached config/token (no network on launch).
-        await Promise.all(sources.filter((s) => s.enabled).map((s) => hydrateRegistry(s)));
-        set({ sources, initialized: true });
+        await Promise.all(sources.filter(s => s.enabled).map(s => withRemoteSourceWrite(s.id, async () => {
+          const current = await AstraLibraryData.getRemoteSource<RemoteSourceRow>(s.id);
+          if (current) await hydrateRegistry(current);
+        })));
+        await get().refresh();
+        set({ initialized: true });
         if (!recoverySubscriptionInstalled) {
           recoverySubscriptionInstalled = true;
           AstraLibraryData.addListener('onLibraryStatus', (status) => {
@@ -208,26 +225,19 @@ export const useRemoteSourcesStore = create<RemoteSourcesStore>((set, get) => ({
       input.username,
       input.enabled
     );
-    await setRemoteSecret(row.id, input.password);
+    await withRemoteSourceWrite(row.id, async () => {
+      await setRemoteSecret(row.id, input.password);
 
-    if (auth) {
-      await setRemoteSecureAuth(row.id, {
-        accessToken: auth.accessToken,
-        userId: auth.userId,
-        deviceId: buildJellyfinDeviceId(config),
-      });
-    }
+      if (auth) {
+        await setRemoteSecureAuth(row.id, {
+          accessToken: auth.accessToken,
+          userId: auth.userId,
+          deviceId: buildJellyfinDeviceId(config),
+        });
+      }
 
-    setResolvedRemoteConfig({
-      id: row.id,
-      type: row.type,
-      baseUrl: row.base_url,
-      username: row.username,
-      password: input.password,
-      accessToken: auth?.accessToken,
-      userId: auth?.userId,
+      await hydrateRegistry(row);
     });
-    await persistArtAuthIfNeeded(row);
 
     await get().refresh();
     // Kick off the first sync in the background (don't block the add flow).
@@ -236,42 +246,38 @@ export const useRemoteSourcesStore = create<RemoteSourcesStore>((set, get) => ({
   },
 
   updateSource: async (id, input) => {
-    const existing = await AstraLibraryData.getRemoteSource<RemoteSourceRow>(id);
-    if (!existing) return;
-
-    await AstraLibraryData.updateRemoteSource(id, {
-      name: input.name,
-      base_url: input.baseUrl,
-      username: input.username,
-      enabled: input.enabled,
-    });
-    if (input.password) {
-      await setRemoteSecret(id, input.password);
-    }
-
-    const updated = await AstraLibraryData.getRemoteSource<RemoteSourceRow>(id);
-    if (updated) {
-      // Connection details may have changed → drop cached token + cover-art template,
-      // re-hydrate registry (which regenerates the template from the new credentials).
-      if (input.baseUrl || input.username || input.password) {
-        await setRemoteSecureAuth(id, {
-          accessToken: null,
-          userId: null,
-          deviceId: null,
-        });
+    const credentialsChanged = input.baseUrl !== undefined || input.username !== undefined || !!input.password;
+    if (input.enabled === false || credentialsChanged) cancelSourceSync(id);
+    await withRemoteSourceWrite(id, async () => {
+      const existing = await AstraLibraryData.getRemoteSource<RemoteSourceRow>(id);
+      if (!existing) return;
+      if (credentialsChanged) {
+        clearResolvedRemoteConfig(id);
+        AstraCar.registerArtworkSource(id, null);
+        await setRemoteSecureAuth(id, { accessToken: null, userId: null, deviceId: null });
         await setRemoteArtAuth(id, null);
       }
-      const fresh = (await AstraLibraryData.getRemoteSource<RemoteSourceRow>(id)) ?? updated;
-      await hydrateRegistry(fresh);
-    }
+      if (input.password) await setRemoteSecret(id, input.password);
+      await AstraLibraryData.updateRemoteSource(id, {
+        name: input.name,
+        base_url: input.baseUrl,
+        username: input.username,
+        enabled: input.enabled,
+      });
+      const updated = await AstraLibraryData.getRemoteSource<RemoteSourceRow>(id);
+      if (updated) await hydrateRegistry(updated);
+    });
     await get().refresh();
   },
 
   deleteSource: async (id, purgeTracks) => {
-    await AstraLibraryData.deleteRemoteSource(id, purgeTracks);
-    AstraCar.registerArtworkSource(id, null);
-    await deleteRemoteSecret(id);
-    clearResolvedRemoteConfig(id);
+    cancelSourceSync(id);
+    await withRemoteSourceWrite(id, async () => {
+      await AstraLibraryData.deleteRemoteSource(id, purgeTracks);
+      AstraCar.registerArtworkSource(id, null);
+      clearResolvedRemoteConfig(id);
+      await deleteRemoteSecret(id);
+    });
     await get().refresh();
     if (purgeTracks) {
       await useLibraryStore.getState().refresh();
@@ -279,37 +285,40 @@ export const useRemoteSourcesStore = create<RemoteSourcesStore>((set, get) => ({
   },
 
   syncSource: async (id) => {
-    const source = await AstraLibraryData.getRemoteSource<RemoteSourceRow>(id);
-    if (!source) return;
-    if (get().progressById[id]) return; // already syncing
-
-    const config = await hydrateRegistry(source);
-    if (!config) {
-      await AstraLibraryData.setRemoteSourceStatus(id, 'error', 'Missing stored password.');
-      await get().refresh();
-      return;
-    }
-
+    if (activeSyncs.has(id)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    activeSyncs.set(id, controller);
     const onProgress = (progress: RemoteSyncProgress) => {
-      set((state) => ({ progressById: { ...state.progressById, [id]: progress } }));
+      if (!signal.aborted) set(state => ({ progressById: { ...state.progressById, [id]: progress } }));
     };
-    set((state) => ({
-      progressById: { ...state.progressById, [id]: { phase: 'connecting', current: 0, total: 0, detail: null } },
-    }));
+    onProgress({ phase: 'connecting', current: 0, total: 0, detail: null });
 
     try {
-      let authContext: JellyfinAuthContext | undefined;
-      if (source.type === 'jellyfin') {
-        authContext = await ensureJellyfinAuth(source, config);
-      }
-      const result = await syncRemoteSource(source, config, { onProgress, authContext });
-      await AstraLibraryData.setRemoteSourceStatus(id, 'ok', result.userStateWarning);
+      const connection = await withRemoteSourceWrite(id, async () => {
+        const source = await AstraLibraryData.getRemoteSource<RemoteSourceRow>(id);
+        if (!source?.enabled) return null;
+        const config = await hydrateRegistry(source);
+        if (!config) throw new Error('Missing stored password.');
+        return { source, config };
+      }, signal);
+      if (!connection) return;
+      checkRemoteSyncSignal(signal);
+      const { source, config } = connection;
+      const authContext = source.type === 'jellyfin' ? await ensureJellyfinAuth(source, config, signal) : undefined;
+      const result = await syncRemoteSource(source, config, { onProgress, authContext, signal });
+      await withRemoteSourceWrite(id, () => AstraLibraryData.setRemoteSourceStatus(id, 'ok', result.userStateWarning), signal);
       await useLibraryStore.getState().refresh();
     } catch (error) {
-      await AstraLibraryData.setRemoteSourceStatus(id, 'error', errorMessage(error));
+      if (!signal.aborted) await withRemoteSourceWrite(id, async () => {
+        if (!signal.aborted) await AstraLibraryData.setRemoteSourceStatus(id, 'error', errorMessage(error));
+      });
     } finally {
-      set((state) => ({ progressById: { ...state.progressById, [id]: null } }));
-      await get().refresh();
+      if (activeSyncs.get(id) === controller) {
+        activeSyncs.delete(id);
+        set(state => ({ progressById: { ...state.progressById, [id]: null } }));
+        await get().refresh();
+      }
     }
   },
 

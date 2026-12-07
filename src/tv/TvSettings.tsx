@@ -237,13 +237,13 @@ export function TvSettings({ actions, setEntry, setImmersive }: { actions: TvAct
   ];
   else if (leaf?.key.startsWith('server:')) {
     const source = sources.find(item => `server:${item.id}` === leaf.key); const progress = source && remote.progressById[source.id];
-    rows = source ? [toggle('enabled', 'Enable server', !!source.enabled, enabled => remote.updateSource(source.id, { enabled }), undefined, !!progress),
+    rows = source ? [toggle('enabled', 'Enable server', !!source.enabled, enabled => remote.updateSource(source.id, { enabled })),
       link('name', 'Connection name', () => setFlow({ kind: 'server-name', source, opener: focused }), source.name),
-      link('edit', 'Edit connection', () => setFlow({ kind: 'service', form: { kind: 'server', type: source.type, source }, opener: focused }), undefined, undefined, !!progress),
+      link('edit', 'Edit connection', () => setFlow({ kind: 'service', form: { kind: 'server', type: source.type, source }, opener: focused })),
       link('sync', progress ? 'Syncing…' : 'Sync library', () => change(() => remote.syncSource(source.id)), progress ? `${progress.current}${progress.total ? ` / ${progress.total}` : ''}` : source.last_sync_at ? new Date(source.last_sync_at).toLocaleString() : 'Not synced', progress?.detail ?? undefined, !source.enabled),
       readout('address', 'Server address', source.base_url),
       ...(source.last_error ? [readout('error', source.last_status === 'ok' ? 'Last sync' : 'Connection error', source.last_error)] : []),
-      link('remove', 'Remove server', () => confirm('Remove server?', 'Remove this connection and its imported library from this TV. Your server files are kept.', 'Remove', () => change(async () => { await remote.deleteSource(source.id, true); setHistory(previous => previous.slice(0, -1)); request(settingsRowId('servers', 'add')); })), undefined, undefined, !!progress)] : [];
+      link('remove', 'Remove server', () => confirm('Remove server?', 'Remove this connection and its imported library from this TV. Your server files are kept.', 'Remove', () => change(async () => { await remote.deleteSource(source.id, true); setHistory(previous => previous.slice(0, -1)); request(settingsRowId('servers', 'add')); })))] : [];
   } else if (leaf?.key === 'lastfm') {
     rows = [toggle('enabled', 'Enable scrobbling', lastfm.status?.enabled ?? false, enabled => updateScrobbling(() => lastfm.setEnabled(enabled)), 'Submit listening activity to your enabled destinations.', !lastfm.status?.profiles.some(profile => profile.connected)),
       ...(lastfm.status?.profiles ?? []).map(profile => link(`profile:${profile.id}`, profile.name, () => openProfile(profile), profile.connected ? profile.username ?? 'Configured' : 'Connect', profile.lastError ?? profileProtocol(profile))),

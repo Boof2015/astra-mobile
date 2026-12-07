@@ -13,6 +13,8 @@ const hook = registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 const { syncRemoteSource } = await import('./remoteSync.ts');
+const { syncJellyfinCatalog } = await import('../services/jellyfin.ts');
+const { syncSubsonicCatalog } = await import('../services/subsonic.ts');
 hook.deregister();
 
 const songPath = 'subsonic://1/track/new';
@@ -38,7 +40,8 @@ function fixture(t: TestContext, overrides: Record<string, unknown> = {}) {
       unexpectedRequests.push(`${init.method} ${endpoint}`);
       throw new Error('Unexpected fixture request');
     }
-    const body = endpoints[endpoint];
+    const handler = endpoints[endpoint];
+    const body = typeof handler === 'function' ? await handler(new URL(input), init) : handler;
     if (body === null) return new Response(null, { status: 503 });
     return Response.json(endpoint === 'Items' ? body : { 'subsonic-response': { status: 'ok', ...body as object } });
   });
@@ -50,7 +53,7 @@ function fixture(t: TestContext, overrides: Record<string, unknown> = {}) {
     beginRemoteSync: async () => 'generation',
     appendRemoteTracks: async (_id: string, rows: { path: string }[]) => staged.push(...rows.map(row => row.path)),
     commitRemoteSync: async () => {
-      catalog.push(...staged);
+      catalog.splice(0, catalog.length, ...staged);
       return { tracksScanned: staged.length, removed: 0 };
     },
     abortRemoteSync: async () => { aborts++; },
@@ -158,4 +161,96 @@ test('catalog failure aborts the staged generation and leaves personal data alon
   assert.deepEqual(f.catalog, []);
   assert.deepEqual(f.writes, []);
   assert.equal(f.aborts, 1);
+});
+
+const jellyfinSong = (Id: string) => ({ Id, Name: Id });
+const artist = { id: 'artist', albumCount: 1 };
+const album = { id: 'album', songCount: 2 };
+
+for (const [name, Items] of Object.entries({
+  'early end': (url: URL) => ({ Items: url.searchParams.get('StartIndex') === '0' ? [jellyfinSong('partial')] : [], TotalRecordCount: 12 }),
+  'repeated page': () => ({ Items: [jellyfinSong('repeated')], TotalRecordCount: 12 }),
+  'changing total': (url: URL) => ({ Items: [jellyfinSong(url.searchParams.get('StartIndex')!)], TotalRecordCount: url.searchParams.get('StartIndex') === '0' ? 2 : 1 }),
+  'missing Items': { TotalRecordCount: 0 },
+  'invalid total': { Items: [], TotalRecordCount: -1 },
+  'missing ID': { Items: [{}], TotalRecordCount: 1 },
+  'overlapping IDs hide a missing track': { Items: [jellyfinSong('a'), jellyfinSong('a')], TotalRecordCount: 2 },
+})) {
+  test(`Jellyfin preserves the published catalog on ${name}`, async t => {
+    const f = fixture(t, { Items });
+    f.catalog.push('old track');
+    await assert.rejects(f.sync('jellyfin'));
+    assert.deepEqual(f.catalog, ['old track']);
+    assert.equal(f.aborts, 1);
+  });
+}
+
+test('Jellyfin follows capped pages to the declared total', async t => {
+  const f = fixture(t, { Items: (url: URL) => ({
+    Items: [jellyfinSong(url.searchParams.get('StartIndex')!)], TotalRecordCount: 3,
+  }) });
+  assert.equal((await f.sync('jellyfin')).tracksScanned, 3);
+  assert.deepEqual(f.catalog, ['0', '1', '2'].map(id => 'jellyfin://1/track/' + id));
+});
+
+test('Jellyfin without a total follows offsets through the empty page and stages each ID once', async t => {
+  const pages: Record<string, string[]> = { '0': ['a', 'a'], '2': ['a', 'b'], '4': [] };
+  const f = fixture(t, { Items: (url: URL) => ({ Items: pages[url.searchParams.get('StartIndex')!].map(jellyfinSong) }) });
+  assert.equal((await f.sync('jellyfin')).tracksScanned, 2);
+  assert.deepEqual(f.catalog, ['jellyfin://1/track/a', 'jellyfin://1/track/b']);
+  assert.equal(f.requests.length, 3);
+});
+
+for (const [name, overrides] of Object.entries({
+  'missing artists': { getArtists: {} },
+  'malformed index': { getArtists: { artists: { index: [{ artist: null }] } } },
+  'missing artist detail': { getArtist: {} },
+  'wrong artist': { getArtist: { artist: { id: 'another', album: [album] } } },
+  'incomplete artist albums': { getArtists: { artists: { index: [{ artist }] } }, getArtist: { artist: { id: artist.id, album: [] } } },
+  'invalid album reference': { getArtist: { artist: { album: [album, {}] } } },
+  'missing album': { getAlbum: {} },
+  'truncated album songs': { getArtist: { artist: { album: [album] } } },
+  'conflicting counts for one album': {
+    getArtist: { artist: { album: [album, { ...album, songCount: 1 }] } },
+  },
+  'missing song ID': { getAlbum: { album: { song: [{ id: 'ok' }, {}] } } },
+  'unconfirmed empty detail': { getAlbum: { album: {} } },
+})) {
+  test(`Subsonic preserves the published catalog on ${name}`, async t => {
+    const f = fixture(t, overrides);
+    f.catalog.push('old track');
+    await assert.rejects(f.sync());
+    assert.deepEqual(f.catalog, ['old track']);
+    assert.deepEqual(f.writes, []);
+    assert.equal(f.aborts, 1);
+  });
+}
+
+test('Subsonic stages a shared song once across albums', async t => {
+  const f = fixture(t, { getArtist: { artist: { album: [{ id: 'a' }, { id: 'b' }] } } });
+  assert.equal((await f.sync()).tracksScanned, 1);
+  assert.deepEqual(f.catalog, [songPath]);
+});
+
+test('complete empty catalogs can replace an earlier catalog', async t => {
+  const f = fixture(t, { Items: { Items: [], TotalRecordCount: 0 }, getArtists: { artists: {} } });
+  for (const type of ['jellyfin', 'subsonic'] as const) {
+    f.catalog.push('old track');
+    assert.equal((await f.sync(type)).tracksScanned, 0);
+    assert.deepEqual(f.catalog, []);
+  }
+});
+
+test('collected and streamed track counts agree for duplicate IDs', async t => {
+  fixture(t, {
+    Items: (url: URL) => ({ Items: url.searchParams.get('StartIndex') === '0' ? [jellyfinSong('new'), jellyfinSong('new')] : [] }),
+    getAlbum: { album: { song: [{ id: 'new' }, { id: 'new' }] } },
+  });
+  const config = { baseUrl: 'https://fixture.invalid', username: 'user', password: 'fixture' };
+  const jellyfin = await syncJellyfinCatalog(1, config, { authContext: { userId: 'user', accessToken: 'fixture' } });
+  assert.equal(jellyfin.itemsScanned, 1);
+  for (const result of [jellyfin, await syncSubsonicCatalog(1, config)]) {
+    assert.equal(result.tracksScanned, 1);
+    assert.deepEqual(result.tracks.map(track => track.source_track_id), ['new']);
+  }
 });

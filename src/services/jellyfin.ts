@@ -227,6 +227,7 @@ async function requestJellyfinJson(
 
   let lastError: unknown = null;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (options.signal?.aborted) throw new Error('Remote request was cancelled.');
     const merged = mergeAbortSignals(options.signal, timeoutMs);
     try {
       const response = await fetch(url, {
@@ -248,7 +249,7 @@ async function requestJellyfinJson(
       return (await response.json()) as Record<string, unknown>;
     } catch (error) {
       lastError = error;
-      if (attempt >= retries) throw error;
+      if (options.signal?.aborted || attempt >= retries) throw error;
     } finally {
       merged.cleanup();
     }
@@ -278,6 +279,7 @@ export async function authenticateJellyfin(
 
   let lastError: unknown = null;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (options.signal?.aborted) throw new Error('Remote request was cancelled.');
     const merged = mergeAbortSignals(options.signal, timeoutMs);
     try {
       const response = await fetch(url, {
@@ -306,7 +308,7 @@ export async function authenticateJellyfin(
       return { accessToken, userId };
     } catch (error) {
       lastError = error;
-      if (attempt >= retries) throw error;
+      if (options.signal?.aborted || attempt >= retries) throw error;
     } finally {
       merged.cleanup();
     }
@@ -457,11 +459,8 @@ export async function syncJellyfinCatalog(
   options: JellyfinCatalogSyncOptions = {}
 ): Promise<JellyfinCatalogSyncResult> {
   const authContext = options.authContext ?? (await authenticateJellyfin(config, options));
-  const byTrackId = options.collectTracks === false
-    ? null
-    : new Map<string, RemoteCatalogTrack>();
+  const tracks: RemoteCatalogTrack[] = [];
   const seenTrackIds = new Set<string>();
-  let tracksScanned = 0;
   let startIndex = 0;
   let totalRecordCount: number | null = null;
 
@@ -473,6 +472,7 @@ export async function syncJellyfinCatalog(
       {
         Recursive: true,
         IncludeItemTypes: 'Audio',
+        EnableTotalRecordCount: true,
         Fields:
           'Path,Genres,Container,Bitrate,RunTimeTicks,ProductionYear,IndexNumber,ParentIndexNumber,Album,AlbumArtist,AlbumArtists,AlbumId,AlbumPrimaryImageTag,ImageTags,MediaStreams',
         SortBy: 'SortName',
@@ -483,39 +483,51 @@ export async function syncJellyfinCatalog(
       options
     )) as JellyfinItemsResponse;
 
-    const total = toFiniteInteger(response.TotalRecordCount);
-    if (totalRecordCount === null && total !== null && total >= 0) {
+    if (!Array.isArray(response?.Items)) throw new Error('Jellyfin returned an incomplete item list.');
+    if (response.TotalRecordCount !== undefined) {
+      const value = response.TotalRecordCount;
+      const total = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+      if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) {
+        throw new Error('Jellyfin returned an invalid item count.');
+      }
+      if (totalRecordCount !== null && totalRecordCount !== total) {
+        throw new Error('The Jellyfin catalog changed during refresh.');
+      }
       totalRecordCount = total;
     }
 
-    const items = asArray<JellyfinAudioItem>(response.Items);
+    const items = response.Items;
     const trackBatch: RemoteCatalogTrack[] = [];
     for (const item of items) {
-      const mapped = mapJellyfinItemToCatalogTrack(sourceId, item);
-      if (!mapped || !seenTrackIds.add(mapped.source_track_id)) continue;
-      byTrackId?.set(mapped.source_track_id, mapped);
+      const mapped = item && mapJellyfinItemToCatalogTrack(sourceId, item);
+      if (!mapped) throw new Error('Jellyfin returned an item without an ID.');
+      if (seenTrackIds.has(mapped.source_track_id)) continue;
+      seenTrackIds.add(mapped.source_track_id);
+      if (options.collectTracks !== false) tracks.push(mapped);
       trackBatch.push(mapped);
-      tracksScanned += 1;
     }
     if (trackBatch.length > 0) await options.onTracksBatch?.(trackBatch);
 
     options.onProgress?.({
       phase: 'items',
-      current: startIndex + items.length,
-      total: totalRecordCount ?? startIndex + items.length,
+      current: seenTrackIds.size,
+      total: totalRecordCount ?? seenTrackIds.size,
       detail: null,
     });
 
-    if (items.length === 0) break;
     startIndex += items.length;
-    if (totalRecordCount !== null && startIndex >= totalRecordCount) break;
-    if (items.length < DEFAULT_PAGE_SIZE) break;
+    if (items.length === 0 || (totalRecordCount !== null && startIndex >= totalRecordCount)) {
+      if (totalRecordCount !== null && seenTrackIds.size !== totalRecordCount) {
+        throw new Error('Jellyfin returned an incomplete catalog.');
+      }
+      break;
+    }
+    if (trackBatch.length === 0) throw new Error('Jellyfin repeated a catalog page.');
   }
 
-  const tracks = byTrackId ? Array.from(byTrackId.values()) : [];
   return {
-    itemsScanned: totalRecordCount ?? tracksScanned,
-    tracksScanned,
+    itemsScanned: seenTrackIds.size,
+    tracksScanned: seenTrackIds.size,
     tracks,
   };
 }

@@ -47,12 +47,9 @@ interface SubsonicResponseEnvelope {
   };
 }
 
-interface SubsonicArtistRef {
+interface SubsonicCatalogRef {
   id: string;
-}
-
-interface SubsonicAlbumRef {
-  id: string;
+  count?: number;
 }
 
 interface SubsonicPlaylistRef {
@@ -244,6 +241,7 @@ async function requestSubsonicJson(
 
   let lastError: unknown = null;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (options.signal?.aborted) throw new Error('Remote request was cancelled.');
     const merged = mergeAbortSignals(options.signal, timeoutMs);
     try {
       const response = await fetch(url, { method: 'GET', signal: merged.signal });
@@ -264,7 +262,7 @@ async function requestSubsonicJson(
       return envelope as Record<string, unknown>;
     } catch (error) {
       lastError = error;
-      if (attempt >= retries) throw error;
+      if (options.signal?.aborted || attempt >= retries) throw error;
     } finally {
       merged.cleanup();
     }
@@ -311,32 +309,47 @@ export async function testSubsonicConnection(
   await requestSubsonicJson(config, 'ping', {}, options);
 }
 
-function toArtistRefs(indexResponse: Record<string, unknown>): SubsonicArtistRef[] {
-  const artistsContainer = indexResponse.artists as Record<string, unknown> | undefined;
-  if (!artistsContainer || typeof artistsContainer !== 'object') return [];
-
-  const indexEntries = asArray<Record<string, unknown>>(artistsContainer.index);
-  const artistIds: SubsonicArtistRef[] = [];
-  for (const indexEntry of indexEntries) {
-    for (const artist of asArray<Record<string, unknown>>(indexEntry.artist)) {
-      const id = toTrimmedText(artist.id);
-      if (!id) continue;
-      artistIds.push({ id });
-    }
+function catalogCount(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  const count = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+    throw new Error('Subsonic returned an invalid catalog count.');
   }
-
-  return artistIds;
+  return count;
 }
 
-function toAlbumRefs(artistResponse: Record<string, unknown>): SubsonicAlbumRef[] {
-  const artistContainer = artistResponse.artist as Record<string, unknown> | undefined;
-  if (!artistContainer || typeof artistContainer !== 'object') return [];
+function catalogRefs(rows: Record<string, unknown>[], countKey: 'albumCount' | 'songCount'): SubsonicCatalogRef[] {
+  const refs = new Map<string, SubsonicCatalogRef>();
+  for (const row of rows) {
+    const id = snapshotId(row);
+    const count = catalogCount(row[countKey]);
+    const previous = refs.get(id)?.count;
+    if (previous !== undefined && count !== undefined && previous !== count) {
+      throw new Error('The Subsonic catalog changed during refresh.');
+    }
+    refs.set(id, { id, count: count ?? previous });
+  }
+  return [...refs.values()];
+}
 
-  const albums = asArray<Record<string, unknown>>(artistContainer.album);
-  return albums
-    .map((album) => toTrimmedText(album.id))
-    .filter((id): id is string => Boolean(id))
-    .map((id) => ({ id }));
+function catalogChildren(
+  detail: Record<string, unknown>,
+  ref: SubsonicCatalogRef,
+  child: 'album' | 'song',
+  countKey: 'albumCount' | 'songCount'
+): Record<string, unknown>[] {
+  if (detail.id !== undefined && snapshotId(detail) !== ref.id) {
+    throw new Error('Subsonic returned a catalog detail for a different ID.');
+  }
+  const rows = snapshotRows(detail[child]);
+  const unique = new Set(rows.map(snapshotId)).size;
+  const detailCount = catalogCount(detail[countKey]);
+  if ((detail[child] === undefined && detailCount === undefined && ref.count === undefined) ||
+      (detailCount !== undefined && detailCount !== unique) ||
+      (ref.count !== undefined && ref.count !== unique)) {
+    throw new Error('Subsonic returned an incomplete catalog detail.');
+  }
+  return rows;
 }
 
 function mapSongToCatalogTrack(
@@ -402,14 +415,18 @@ export async function syncSubsonicCatalog(
   options: SubsonicCatalogSyncOptions = {}
 ): Promise<SubsonicCatalogSyncResult> {
   const indexResponse = await requestSubsonicJson(config, 'getArtists', {}, options);
-  const artistRefs = toArtistRefs(indexResponse);
+  const indexes = snapshotRows(snapshotObject(indexResponse.artists).index);
+  const artistRefs = catalogRefs(indexes.flatMap(index => {
+    if (index.artist === undefined) throw new Error('Subsonic returned an incomplete artist index.');
+    return snapshotRows(index.artist);
+  }), 'albumCount');
   options.onProgress?.({ phase: 'artists', current: 0, total: artistRefs.length, detail: null });
   if (artistRefs.length === 0) {
     return { artistsScanned: 0, albumsScanned: 0, tracksScanned: 0, tracks: [] };
   }
 
   let artistsProcessed = 0;
-  const albumRefsByArtist = await runWithConcurrency(
+  const albumsByArtist = await runWithConcurrency(
     artistRefs,
     MAX_SYNC_CONCURRENCY,
     async (artistRef) => {
@@ -419,7 +436,7 @@ export async function syncSubsonicCatalog(
         { id: artistRef.id },
         options
       );
-      const albums = toAlbumRefs(artistResponse);
+      const albums = catalogChildren(snapshotObject(artistResponse.artist), artistRef, 'album', 'albumCount');
       artistsProcessed += 1;
       options.onProgress?.({
         phase: 'artists',
@@ -427,44 +444,38 @@ export async function syncSubsonicCatalog(
         total: artistRefs.length,
         detail: artistRef.id,
       });
-      return albums;
+      return albums.map(({ id, songCount }) => ({ id, songCount }));
     }
   );
 
-  const allAlbumRefs = albumRefsByArtist.flat();
-  const uniqueAlbumIds = Array.from(new Set(allAlbumRefs.map((album) => album.id)));
-  options.onProgress?.({ phase: 'albums', current: 0, total: uniqueAlbumIds.length, detail: null });
+  const albumRefs = catalogRefs(albumsByArtist.flat(), 'songCount');
+  options.onProgress?.({ phase: 'albums', current: 0, total: albumRefs.length, detail: null });
 
   let albumsProcessed = 0;
-  const byTrackId = options.collectTracks === false
-    ? null
-    : new Map<string, RemoteCatalogTrack>();
+  const tracks: RemoteCatalogTrack[] = [];
   const seenTrackIds = new Set<string>();
-  let tracksScanned = 0;
-  options.onProgress?.({ phase: 'tracks', current: 0, total: uniqueAlbumIds.length, detail: null });
+  options.onProgress?.({ phase: 'tracks', current: 0, total: albumRefs.length, detail: null });
   let trackAlbumProcessed = 0;
   const albumBatchSize = MAX_SYNC_CONCURRENCY * 6;
-  for (let start = 0; start < uniqueAlbumIds.length; start += albumBatchSize) {
-    const albumIds = uniqueAlbumIds.slice(start, start + albumBatchSize);
+  for (let start = 0; start < albumRefs.length; start += albumBatchSize) {
+    const batch = albumRefs.slice(start, start + albumBatchSize);
     const albumSongLists = await runWithConcurrency(
-      albumIds,
+      batch,
       MAX_SYNC_CONCURRENCY,
-      async (albumId): Promise<SubsonicAlbumSongs> => {
-        const albumResponse = await requestSubsonicJson(config, 'getAlbum', { id: albumId }, options);
-        const albumContainer = albumResponse.album as Record<string, unknown> | undefined;
+      async (ref): Promise<SubsonicAlbumSongs> => {
+        const albumResponse = await requestSubsonicJson(config, 'getAlbum', { id: ref.id }, options);
+        const albumContainer = snapshotObject(albumResponse.album);
+        const songs = catalogChildren(albumContainer, ref, 'song', 'songCount');
         albumsProcessed += 1;
         options.onProgress?.({
           phase: 'albums',
           current: albumsProcessed,
-          total: uniqueAlbumIds.length,
-          detail: albumId,
+          total: albumRefs.length,
+          detail: ref.id,
         });
-        if (!albumContainer || typeof albumContainer !== 'object') {
-          return { coverArtId: null, songs: [] };
-        }
         return {
           coverArtId: toTrimmedText(albumContainer.coverArt),
-          songs: asArray<SubsonicSong>(albumContainer.song),
+          songs,
         };
       }
     );
@@ -472,27 +483,27 @@ export async function syncSubsonicCatalog(
     for (const albumSongs of albumSongLists) {
       for (const song of albumSongs.songs) {
         const mapped = mapSongToCatalogTrack(sourceId, song, albumSongs.coverArtId);
-        if (!mapped || !seenTrackIds.add(mapped.source_track_id)) continue;
+        if (!mapped) throw new Error('Subsonic returned a song without an ID.');
+        if (seenTrackIds.has(mapped.source_track_id)) continue;
+        seenTrackIds.add(mapped.source_track_id);
         trackBatch.push(mapped);
-        byTrackId?.set(mapped.source_track_id, mapped);
-        tracksScanned += 1;
+        if (options.collectTracks !== false) tracks.push(mapped);
       }
       trackAlbumProcessed += 1;
       options.onProgress?.({
         phase: 'tracks',
         current: trackAlbumProcessed,
-        total: uniqueAlbumIds.length,
+        total: albumRefs.length,
         detail: null,
       });
     }
     if (trackBatch.length > 0) await options.onTracksBatch?.(trackBatch);
   }
 
-  const tracks = byTrackId ? Array.from(byTrackId.values()) : [];
   return {
     artistsScanned: artistRefs.length,
-    albumsScanned: uniqueAlbumIds.length,
-    tracksScanned,
+    albumsScanned: albumRefs.length,
+    tracksScanned: seenTrackIds.size,
     tracks,
   };
 }
@@ -558,7 +569,7 @@ export function buildSubsonicCoverArtUrl(
 
 function snapshotObject(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Server returned an incomplete personal data response.');
+    throw new Error('Server returned an incomplete Subsonic response.');
   }
   return value as Record<string, unknown>;
 }
@@ -570,7 +581,7 @@ function snapshotRows(value: unknown): Record<string, unknown>[] {
 
 function snapshotId(row: Record<string, unknown>): string {
   const id = toTrimmedText(row.id);
-  if (!id) throw new Error('Server returned a personal data entry without an ID.');
+  if (!id) throw new Error('Server returned a Subsonic entry without an ID.');
   return id;
 }
 

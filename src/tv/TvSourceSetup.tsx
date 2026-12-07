@@ -76,9 +76,9 @@ export function TvSourceSetup({ close, next }: { close: () => void; next: () => 
       title = source?.name ?? 'Music server'; description = source?.last_error || source?.base_url || 'Server connection';
       choices = [
         { id: 'rename', label: 'Name this connection', icon: 'create-outline', run: () => setPage({ kind: 'rename', id: page.id }) },
-        { id: 'edit', label: 'Edit connection', icon: 'server-outline', disabled: !!progress, run: () => { if (source) setPage({ kind: 'server', type: source.type, id: source.id }); } },
-        { id: 'sync', label: progress ? 'Syncing…' : 'Sync library', disabled: !!progress, icon: 'refresh-outline', run: () => run(() => remote.syncSource(page.id)) },
-        { id: 'remove', label: 'Remove source', disabled: !!progress, run: () => { setMessage(''); setPage({ kind: 'remove', source: 'server', id: page.id }); } },
+        { id: 'edit', label: 'Edit connection', icon: 'server-outline', run: () => { if (source) setPage({ kind: 'server', type: source.type, id: source.id }); } },
+        { id: 'sync', label: progress ? 'Syncing…' : 'Sync library', disabled: !!progress, icon: 'refresh-outline', run: () => { void remote.syncSource(page.id).catch(error => setMessage(String(error))); } },
+        { id: 'remove', label: 'Remove source', run: () => { setMessage(''); setPage({ kind: 'remove', source: 'server', id: page.id }); } },
       ];
     }
   } else if (!hasSources || page.kind === 'add') {
